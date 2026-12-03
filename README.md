@@ -8,7 +8,13 @@ Import the [document-translation](document-translation/) directory using your ag
 
 > Use document-translation to resume my translation from this project folder. Keep the existing glossary and artwork placements, and build an EPUB from the reviewed text.
 
-The core workflow can use the tools already available to the agent. The optional local scripts use Python 3.10+ and its standard library. Use the [manifest example](document-translation/references/checkpoints-and-review.md#portable-manifest-version-1) for a new project, or keep an existing project's checkpoints and build tools.
+The core workflow can use the tools already available to the agent. Use the [manifest example](document-translation/references/checkpoints-and-review.md#portable-manifest-version-1) for a new project, or keep an existing project's checkpoints and build tools.
+
+| Optional stage | Requirements |
+| --- | --- |
+| [Live capture](document-translation/references/capture.md) | Windows desktop, Python 3.10+, Pillow, and Tesseract for page-number recognition |
+| [Image import and OCR](document-translation/references/ingest-and-ocr.md) | Python 3.10+ and Pillow. OCR also needs Tesseract with the chosen language models. |
+| [EPUB build and validation](document-translation/references/epub.md) | Python 3.10+ standard library |
 
 ## Develop and test
 

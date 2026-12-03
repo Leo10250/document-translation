@@ -24,3 +24,29 @@ Use an explicit project directory for writes. Record the edition, layout, and ex
 - Retain raw captures and raw OCR, with normalized and checked text in separate files. Cache recognized text by source identity or image digest, crop/orientation, model/version, language, and options. If one capture changes, invalidate its affected cached entries. Limit concurrency, set per-unit timeouts, and record failed units for a targeted retry.
 - Use contact sheets to locate art and small crops to review suspect lines. Review names, negation, quantities, speaker changes, page joins, and garbled or low-confidence text. Record unresolved passages at a stable locator. Never infer missing prose from surrounding context.
 - Measure capture or extraction, OCR, and translation/review separately on long runs. Optimize the slowest stage once the pilot establishes quality.
+
+## Existing images and batch OCR
+
+Use the existing project's verified OCR when present. The optional image tools require Python 3.10+ and Pillow. The OCR runner also requires Tesseract and the selected trained models.
+
+```text
+python -B <skill-dir>/scripts/capture_pages.py import <capture-index.json> --layout scan --first 12 <page12.png> <page13.png>
+python -B <skill-dir>/scripts/ocr_images.py <capture-index.json> <ocr-directory> --lang jpn_vert --psm 5 --jobs 4
+```
+
+The import command accepts existing single-page images in the supplied order and verifies that each decodes. For spreads, use an index emitted by live capture or map the regions yourself. This example has a right-to-left spread.
+
+```json
+{
+  "schema_version": 1,
+  "layout": "spread-a",
+  "pages": [
+    {"id": "p00012", "image": "images/spread.png", "crop": [0.5, 0, 1, 1]},
+    {"id": "p00013", "image": "images/spread.png", "crop": [0, 0, 0.5, 1], "kind": "illustration"}
+  ]
+}
+```
+
+Use index-relative file paths where possible. An absolute path can reference an existing original. List units in reading order with unique IDs. Omit `crop` for a full image and use `kind` of `illustration` or `blank` for intentional non-text units. Reconcile repeated page labels across layouts in the source inventory before translation.
+
+Choose the OCR language and segmentation mode for the source. The Japanese example above uses the vertical model. Tesseract can also use combined models such as `eng+fra`. Pass `--tesseract` or `--tessdata-dir` if needed. Try `--only p00012` for a pilot or targeted retry. The runner stores one text file per page and cache key and emits an ordered report for the invocation as `ocr-results.json`. It reuses text when the selected model, options, and effective image region match. Check failed and empty-text results before marking source coverage. Use the report and source images to build reviewed text.

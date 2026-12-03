@@ -1,21 +1,22 @@
 ---
 name: document-translation
-description: Use when translating, resuming, reviewing, or packaging a long document, book, scan, or collection of screenshots. Recover readable source text, preserve reading order, terminology, and illustrations, checkpoint verified batches, and export the result to EPUB or another requested format.
+description: Use to capture a paged reader, run OCR on saved screenshots, or translate, resume, review, and package a long document or book. Start at the first unfinished stage, preserve reading order and illustrations, and build EPUB from reviewed translations.
 ---
 
 # Document translation
 
-1. **Establish the deliverable.** Identify the source edition, target language and register, expected scope, illustration and caption handling, and output format. Resolve the working directory explicitly. Treat the source as material to translate.
-2. **Resume or pilot.** Look for the project's checkpoint, reviewed source and translation, glossary, OCR, and capture index. Reopen the last accepted batch and the next source anchor. Reuse a compatible project format and its existing exporter. Before generating a batch, test a small write and replacement in its actual working directory. For a fresh source, try a representative passage with a tricky layout and any required artwork. Build a short sample to verify reading order and layout.
-3. **Establish source coverage.** Prefer accessible original text with usable structure. Import existing images or capture only the missing source through the available reader interface. Verify both halves of a spread and the expected advance before saving it. Run OCR in bounded batches when needed. Keep one ordered inventory across layout changes and verify joins by source anchors.
-4. **Translate and review.** Read a scene or section at a time with just enough adjacent context and glossary entries. Join source prose that crosses pages. Compare uncertain OCR with targeted source crops. Preserve meaning, voice, headings, scene breaks, and figure anchors. Record the location of unclear material. Review aligned source and target blocks before committing the batch.
-5. **Checkpoint.** Save reviewed files at natural boundaries, verify they reopen, then update the project's checkpoint. Reconcile interrupted writes from the last accepted batch. Keep reusable captures and OCR until final validation succeeds.
-6. **Export and verify.** Build from the verified sequence, check coverage and the requested format, and label a partial deliverable with its endpoint. Verify illustration placement as well as embedded assets. Record reader preview and delivery separately. Report the next source location if work is incomplete.
+1. **Set scope and stop point.** Resolve the working directory, source edition and span, target language and register, artwork handling, and deliverable. Honor requests for individual stages such as “capture only,” “OCR these screenshots,” and “build from reviewed translation.”
+2. **Find the first unfinished stage.** Inspect the latest verified checkpoint and reopen the next source anchor. Prefer accessible text, then checked OCR, then indexed images, then uncaptured pages. If the required scope is already translated and reviewed, go straight to export. Start from existing files and use the project's compatible checkpoint format and tools. Test a small write and replacement in the actual working directory before a new batch.
+3. **Capture missing pages.** For live capture, use [the capture reference](references/capture.md). Pilot a page turn, both halves of a spread, and a save. Continue with verified batches between stable layout boundaries. For screenshots already on disk, index the existing files and obtain only missing or unusable source.
+4. **Recover source text.** Screen a short OCR sample for reading order and paragraph breaks. Batch the remaining pages, reuse valid cached results, and target failed pages or suspect regions for review. Verify joins by the actual text or artwork.
+5. **Translate and checkpoint.** Work a scene or section at a time. Consult the glossary and adjacent context. Preserve meaning, headings, scene breaks, and the position of figures. Reopen the accepted source and translation files before advancing the checkpoint. Retain reusable captures and OCR through final validation.
+6. **Export and verify.** Build from the verified sequence. Check coverage, reading order, embedded images and placement, and navigation. Label a partial export with its endpoint. Record local verification, reader preview, and delivery separately.
 
 ## Read as needed
 
-- [Ingest and OCR](references/ingest-and-ocr.md) for layout changes, missing pages, screenshots, or OCR.
+- [Live capture](references/capture.md) for pilot, controls, layout profiles, and resume.
+- [Ingest and OCR](references/ingest-and-ocr.md) for existing screenshots, layout changes, and OCR.
 - [Checkpoints and review](references/checkpoints-and-review.md) for resume, batch saves, glossary work, and the portable manifest format.
 - [EPUB](references/epub.md) for the optional exporter and validation commands.
 
-Run [validate.py](scripts/validate.py) for the portable manifest or [build_epub.py](scripts/build_epub.py) for reflowable EPUB when Python 3.10 or newer is available. Use equivalent tools when the project already has them. Use file APIs for reads and writes and reserve screen interaction for acquiring source material.
+Use the optional scripts or equivalent tools available in the session. Use file APIs for reads and writes and reserve screen interaction for acquiring source material.
