@@ -1,0 +1,70 @@
+# Checkpoints and review
+
+## Make progress durable
+
+Use the user's authorized output directory. Resolve and probe the actual destination with a small UTF-8 write, readback, and same-directory replace before a fresh run, after switching hosts, or when permissions change. If the probe fails, report the failing path and operation. Select a permitted working directory or resume in the correct workspace, then repeat the probe before drafting there.
+
+Save raw source or capture references, OCR, reviewed text, terminology, and a checkpoint locally. Keep a short glossary with source term, target rendering, status, and context or evidence. Reuse applicable entries across volumes. Write source and translated blocks in new batch files. Read and validate them before atomically replacing the manifest with the new checkpoint. Leave previous accepted files intact until the manifest points at the replacement. A staged file without a manifest entry is recoverable draft material. Use a single writer for checkpoint updates.
+
+Recheck the last accepted and first new passages at every resume, and when joining captures with different layouts. Save source boundaries at a paragraph, scene, or section break. Canonical units may cover several pages or split one page. Use the exact source anchor for a split or a join. Keep the original label for lookup. Mark capture, OCR, translation review, export validation, and delivery as separate milestones.
+
+Preserve an existing project's validated contract when resuming it. Confirm its scope and next anchor, run the project's validator, and continue with its existing format and build tools. The optional manifest below is for new projects and deliberate migrations. If migrating, compare source order, reviewed text, and figure placement against a known-good export before switching.
+
+## Portable manifest, version 1
+
+Use UTF-8 JSON for these optional helpers. Save paths relative to the manifest directory using forward slashes. All listed batch files represent reviewed, accepted work.
+
+```json
+{
+  "schema_version": 1,
+  "document": {
+    "id": "river-notes",
+    "title": "Notas del río",
+    "source_language": "en",
+    "target_language": "es",
+    "direction": "ltr",
+    "page_progression": "default",
+    "toc_label": "Índice",
+    "partial_label": "Traducción parcial",
+    "inventory_complete": true
+  },
+  "units": [
+    {"id": "u01", "kind": "text", "locator": "p. 1 through the section break"},
+    {"id": "u02", "kind": "illustration", "locator": "unnumbered plate after p. 1"},
+    {"id": "u03", "kind": "blank", "locator": "blank verso following the plate"}
+  ],
+  "figures": [
+    {"id": "river", "unit": "u02", "path": "images/river.png", "alt": "Un río entre colinas"}
+  ],
+  "batches": [
+    {"id": "batch-01", "section": "chapter-1", "title": "El río", "path": "reviewed/01.json"}
+  ]
+}
+```
+
+The file `reviewed/01.json` would contain:
+
+```json
+{
+  "units": [
+    {
+      "id": "u01",
+      "blocks": [
+        {"source": ["The river rose overnight."], "target": ["El río creció durante la noche."]}
+      ]
+    },
+    {"id": "u02", "blocks": [{"figure": "river"}]},
+    {"id": "u03", "blocks": []}
+  ]
+}
+```
+
+- Use identifiers composed of ASCII letters, digits, hyphens, or underscores. IDs are case-insensitively unique within an inventory. Use a stable document ID unique to the edition. Include an optional `author`. Set language tags, direction, and localized export labels for the target. Direction defaults to `ltr` and page progression to `default`.
+- Set `inventory_complete` after checking the entire expected source scope through its terminal anchor, including blanks, figures, and any in-scope front or back matter. List expected units even when a capture or translation is pending. Add newly discovered units in the right position before accepting more reviewed batches. Store layout and exact anchor details in the locator or in referenced project notes. Machine checks operate on the declared inventory, so verify the source evidence before marking it complete.
+- List batches in reading order, covering a continuous prefix of inventory units. When several batches share a section, reuse its ID and title, then append the next batch. An accepted text unit needs at least one aligned block. Source and target paragraphs within a block can differ in count. Use `{"break": true}` to preserve an intentional scene or section break. Use one `{"figure": "id"}` in its owning unit, at its precise position.
+- Illustration-only units consist of their figure blocks. Use an inline figure in a text unit when it belongs inside the prose. Use an illustration-only unit and section for a standalone plate, cover, or part divider. Include meaningful `alt`, optional translated `caption` as an array of paragraphs, and optionally `"cover": true` on one figure. Intentional blanks have empty blocks and contribute to coverage. Reflowable exports may omit a physical blank page.
+- Run validation after appending a batch to a staged manifest. When resuming, validation reports the first uncovered unit or confirms complete declared coverage. If all known units are covered and the inventory remains open, confirm remaining source scope. Record unresolved text outside the accepted prefix until reviewed.
+
+## Review language and layout
+
+Preserve meaning, chronology, register, point of view, ambiguity, and the author's intentional breaks. Adapt the target for its audience when phrasing or paragraphing needs to change. Check every required block against a source locator, compare chapter joins, and track artwork positions within the prose. Report verified scope and any unresolved source issue, separately from whether the artifact was delivered.

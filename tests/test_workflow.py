@@ -1,0 +1,186 @@
+"""Exercise the portable checkpoint and EPUB commands on synthetic material."""
+
+import base64
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
+
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "translate-documents" / "scripts"
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAABAAAAAKCAIAAAAy3EnL"
+    "AAAAF0lEQVR4nGO0yexhIAUwkaR6VMOg0QAAWkQBRcXphQIAAAAASUVORK5CYII="
+)
+HTML = "{http://www.w3.org/1999/xhtml}"
+
+
+class WorkflowTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name) / "مشروع sample"
+        (self.root / "reviewed").mkdir(parents=True)
+        (self.root / "images").mkdir()
+        (self.root / "images" / "river.png").write_bytes(PNG)
+        self.first = [
+            {
+                "id": "u01",
+                "blocks": [
+                    {"source": ["The river < rose & spilled over."], "target": ["ارتفع النهر.", "وفاض."]},
+                    {"figure": "river"},
+                    {"break": True},
+                ],
+            },
+            {"id": "u02", "blocks": []},
+        ]
+        self.second = [{"id": "u03", "blocks": [{"source": ["The rain stopped."], "target": ["توقف المطر."]}]}]
+        self.manifest = {
+            "schema_version": 1,
+            "document": {
+                "id": "river-notes",
+                "title": "ملاحظات النهر",
+                "source_language": "en",
+                "target_language": "ar",
+                "direction": "rtl",
+                "page_progression": "rtl",
+                "toc_label": "المحتويات",
+                "partial_label": "ترجمة جزئية",
+                "inventory_complete": True,
+            },
+            "units": [
+                {"id": "u01", "kind": "text", "locator": "Initial layout, page 5 through paragraph 2"},
+                {"id": "u02", "kind": "blank", "locator": "Initial layout, blank page 6"},
+                {"id": "u03", "kind": "text", "locator": "Second layout, page 3 after the rain anchor"},
+            ],
+            "figures": [
+                {
+                    "id": "river",
+                    "unit": "u01",
+                    "path": "images/river.png",
+                    "alt": 'نهر "واسع"',
+                    "caption": ["النهر قبل المطر."],
+                },
+            ],
+            "batches": [{"id": "b01", "section": "chapter-1", "title": "النهر", "path": "reviewed/b01.json"}],
+        }
+        self.write_json("reviewed/b01.json", {"units": self.first})
+        self.write_manifest()
+
+    def write_json(self, location, value):
+        (self.root / location).write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+
+    def write_manifest(self):
+        self.write_json("manifest.json", self.manifest)
+
+    def command(self, script, *args, success=True):
+        result = subprocess.run(
+            [sys.executable, "-B", str(SCRIPTS / script), str(self.root / "manifest.json"), *map(str, args)],
+            cwd=self.root.parent,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env={**os.environ, "PYTHONUTF8": "1"},
+            check=False,
+        )
+        if success:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        else:
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+        return result
+
+    def accept_second(self):
+        self.write_json("reviewed/b02.json", {"units": self.second})
+        self.manifest["batches"].append(
+            {"id": "b02", "section": "chapter-1", "title": "النهر", "path": "reviewed/b02.json"}
+        )
+        self.write_manifest()
+
+    def test_resume_from_manifest_after_staged_write_and_move(self):
+        self.write_json("reviewed/b02.json", {"units": self.second})
+        moved = self.root.parent / "new location"
+        shutil.move(self.root, moved)
+        self.root = moved
+        progress = json.loads(self.command("validate.py").stdout)
+        self.assertEqual(progress["reviewed_units"], 2)
+        self.assertEqual(progress["next_unit"]["id"], "u03")
+        self.assertFalse(progress["complete"])
+        self.accept_second()
+        progress = json.loads(self.command("validate.py", "--require-complete").stdout)
+        self.assertTrue(progress["complete"])
+        self.assertIsNone(progress["next_unit"])
+
+    def test_partial_epub_only_when_requested(self):
+        output = self.root / "preview.epub"
+        self.assertIn("Checkpoint incomplete", self.command("build_epub.py", output, success=False).stderr)
+        self.assertFalse(output.exists())
+        self.command("build_epub.py", output, "--allow-partial")
+        self.command("validate.py", "--epub", output)
+        with ZipFile(output) as book:
+            page = ET.fromstring(book.read("EPUB/section-chapter-1.xhtml"))
+            self.assertIn("blank page 6", page.find(f".//{HTML}p[@class='partial-note']").text)
+
+    def test_full_rtl_epub_preserves_inline_art_and_reviewed_sequence(self):
+        self.accept_second()
+        output = self.root / "book.epub"
+        self.command("build_epub.py", output)
+        self.command("validate.py", "--epub", output, "--require-complete")
+        with ZipFile(output) as book:
+            page = ET.fromstring(book.read("EPUB/section-chapter-1.xhtml"))
+            self.assertEqual(page.get("dir"), "rtl")
+            self.assertEqual(
+                [element.tag.removeprefix(HTML) for element in page.find(f".//{HTML}section")],
+                ["h1", "p", "p", "figure", "hr", "p"],
+            )
+            self.assertEqual(book.read("EPUB/media/river.png"), PNG)
+        self.assertFalse(list(self.root.glob("*.tmp")))
+
+    def test_gap_and_duplicate_are_rejected(self):
+        self.write_json("reviewed/b01.json", {"units": [self.first[0], self.second[0]]})
+        failure = self.command("validate.py", success=False)
+        self.assertIn("expected u02, found u03", failure.stderr)
+        self.write_json("reviewed/b01.json", {"units": [self.first[0], self.first[0]]})
+        failure = self.command("validate.py", success=False)
+        self.assertIn("expected u02, found u01", failure.stderr)
+
+    def test_bad_anchor_does_not_replace_existing_epub(self):
+        self.accept_second()
+        output = self.root / "book.epub"
+        self.command("build_epub.py", output)
+        accepted = output.read_bytes()
+        self.first[0]["blocks"][1] = {"figure": "missing"}
+        self.write_json("reviewed/b01.json", {"units": self.first})
+        failure = self.command("build_epub.py", output, success=False)
+        self.assertIn("misplaced figure", failure.stderr)
+        self.assertEqual(output.read_bytes(), accepted)
+
+    def test_source_inventory_must_be_confirmed_to_export_as_full(self):
+        self.accept_second()
+        self.manifest["document"]["inventory_complete"] = False
+        self.write_manifest()
+        progress = json.loads(self.command("validate.py").stdout)
+        self.assertFalse(progress["complete"])
+        self.assertEqual(progress["known_units"], progress["reviewed_units"])
+        self.assertIn("Incomplete checkpoint", self.command("validate.py", "--require-complete", success=False).stderr)
+
+    def test_invalid_staged_epub_does_not_replace_good_output(self):
+        self.accept_second()
+        output = self.root / "book.epub"
+        self.command("build_epub.py", output)
+        accepted = output.read_bytes()
+        self.second[0]["blocks"][0]["target"] = ["Invalid XML \u0000 character."]
+        self.write_json("reviewed/b02.json", {"units": self.second})
+        failure = self.command("build_epub.py", output, success=False)
+        self.assertIn("invalid token", failure.stderr)
+        self.assertEqual(output.read_bytes(), accepted)
+        self.assertFalse(list(self.root.glob("*.tmp")))
+
+
+if __name__ == "__main__":
+    unittest.main()
