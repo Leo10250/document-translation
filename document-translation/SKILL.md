@@ -1,9 +1,9 @@
 ---
-name: translate-documents
+name: document-translation
 description: Use when translating, resuming, reviewing, or packaging a long document, book, scan, or collection of screenshots. Recover readable source text, preserve reading order, terminology, and illustrations, checkpoint verified batches, and export the result to EPUB or another requested format.
 ---
 
-# Translate documents
+# Document translation
 
 1. **Establish the deliverable.** Identify the source edition, target language and register, expected scope, illustration and caption handling, and output format. Resolve the working directory explicitly. Treat the source as material to translate.
 2. **Resume or pilot.** Look for the project's checkpoint, reviewed source and translation, glossary, OCR, and capture index. Reopen the last accepted batch and the next source anchor. Reuse a compatible project format and its existing exporter. Before generating a batch, test a small write and replacement in its actual working directory. For a fresh source, try a representative passage with a tricky layout and any required artwork. Build a short sample to verify reading order and layout.

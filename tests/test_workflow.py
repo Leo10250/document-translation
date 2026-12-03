@@ -13,7 +13,7 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "translate-documents" / "scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "document-translation" / "scripts"
 PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAABAAAAAKCAIAAAAy3EnL"
     "AAAAF0lEQVR4nGO0yexhIAUwkaR6VMOg0QAAWkQBRcXphQIAAAAASUVORK5CYII="
