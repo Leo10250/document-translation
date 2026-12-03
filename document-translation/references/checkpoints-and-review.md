@@ -10,6 +10,34 @@ Recheck the last accepted and first new passages at every resume, and when joini
 
 Preserve an existing project's validated contract when resuming it. Confirm its scope and next anchor, run the project's validator, and continue with its existing format and build tools. The optional manifest below is for new projects and deliberate migrations. If migrating, compare source order, reviewed text, and figure placement against a known-good export before switching.
 
+## Prepare and validate numbered prose
+
+Use the optional `scripts/translation_batch.py` helper for a scene or text unit with cached OCR or UTF-8 source files. Supply the files in verified reading order. Resolve file paths from an OCR report relative to that report. Confirm any layout overlaps before preparing the batch. Use `--first-block` and `--last-block` to limit the first and last files at a verified passage boundary.
+
+```text
+python -B <skill-dir>/scripts/translation_batch.py prepare <ledger.json> --unit chapter-1 <first.txt> <second.txt>
+python -B <skill-dir>/scripts/translation_batch.py commit <ledger.json> <translation.txt> <reviewed-batch.json>
+```
+
+Keep the ledger with the project and copy the exact `!batch` line from the preview into the translation response. Put each short ID on its own line as shown below. List all IDs in order. Use a range for a merge and separate target paragraphs with a blank line for a split. Use `!skip <reason>` for a verified source artifact such as a running header. Resolve unclear prose during review.
+
+```text
+!batch <copy the value from prepare>
+
+[001-002]
+A translation of two adjacent source passages.
+
+[003]
+A first target paragraph.
+
+A second target paragraph.
+
+[004]
+!skip Repeated running header
+```
+
+Preparation preserves the selected source text and locator for each short ID. Page-end hints prompt review of a possible continuation. Commit checks that every selected passage is covered once and in order, then saves one text unit in the existing portable batch format with a coverage record. Identical retries reuse existing output. The agent checks meaning, voice, OCR readings, and actual source scope. Use the existing project validation and checkpoint step to accept the staged batch. Place any in-scope figures and scene breaks using the existing project format.
+
 ## Portable manifest, version 1
 
 Use UTF-8 JSON for these optional helpers. Save paths relative to the manifest directory using forward slashes. All listed batch files represent reviewed, accepted work.

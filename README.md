@@ -14,6 +14,7 @@ The core workflow can use the tools already available to the agent. Use the [man
 | --- | --- |
 | [Live capture](document-translation/references/capture.md) | Windows desktop, Python 3.10+, Pillow, and Tesseract for page-number recognition |
 | [Image import and OCR](document-translation/references/ingest-and-ocr.md) | Python 3.10+ and Pillow. OCR also needs Tesseract with the chosen language models. |
+| [Numbered translation batches](document-translation/references/checkpoints-and-review.md#prepare-and-validate-numbered-prose) | Python 3.10+ standard library |
 | [EPUB build and validation](document-translation/references/epub.md) | Python 3.10+ standard library |
 
 ## Develop and test

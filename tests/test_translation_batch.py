@@ -1,0 +1,100 @@
+"""Exercise batch preparation and coverage without an OCR or translation engine."""
+
+from contextlib import redirect_stderr
+import io
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "document-translation" / "scripts"))
+import translation_batch
+from validate import Unit, verify_blocks
+
+
+class TranslationBatchTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.first, self.second = self.root / "z.txt", self.root / "a.txt"
+        self.first.write_text("Earlier overlap.\n\nFirst half", encoding="utf-8")
+        self.second.write_text(
+            "of the sentence.\n\nA passage worth splitting.\n\nRunning header\n\nLater scope.",
+            encoding="utf-8",
+        )
+        self.ledger = translation_batch.prepare(
+            [self.first, self.second], root=self.root, unit="chapter-1", first_block=2, last_block=3,
+        )
+        self.marker = translation_batch.batch_marker(self.ledger)
+
+    def response(self, body):
+        return f"{self.marker}\n\n{body}\n"
+
+    def test_preparation_preserves_supplied_order_and_scope(self):
+        self.assertEqual(
+            [(p["file"], p["block"]) for p in self.ledger["passages"]],
+            [("z.txt", 2), ("a.txt", 1), ("a.txt", 2), ("a.txt", 3)],
+        )
+        preview = translation_batch.preview(self.ledger)
+        self.assertIn("[001] z.txt, block 2", preview)
+        self.assertEqual(preview.count("Check whether this continues"), 1)
+        self.assertNotIn("Earlier overlap.", preview)
+        self.assertNotIn("Later scope.", preview)
+
+    def test_merge_split_and_skip_preserve_the_existing_batch_format(self):
+        batch = translation_batch.checked_batch(self.ledger, self.response(
+            "[001-002]\nUne phrase.\n\n[003]\nPremier.\n\nSecond.\n\n[004]\n!skip Running header"
+        ))
+        reviewed = batch["units"][0]
+        verify_blocks(reviewed, Unit("chapter-1", "text", "Fixture"), {})
+        self.assertEqual(reviewed["blocks"][0]["source"], ["First half", "of the sentence."])
+        self.assertEqual(reviewed["blocks"][1]["target"], ["Premier.", "Second."])
+        self.assertEqual(batch["coverage"]["groups"][-1]["skip"], "Running header")
+        self.assertEqual(len(batch["coverage"]["locations"]), 4)
+
+    def test_errors_are_reported_before_output_is_written(self):
+        cases = (
+            ("[001]\nFirst\n[003-004]\nRest", "Missing or out-of-order source ID 002"),
+            ("[001-002]\nFirst\n[002-004]\nRepeat", "Duplicate or out-of-order source ID 002"),
+            ("[002]\nSecond\n[001]\nFirst", "Missing or out-of-order source ID 001"),
+            ("[001-004]\n", "Empty translation for 001"),
+            ("[001-004]\n!skip", "Give a one-line reason"),
+            ("[001-005]\nUnexpected range", "Invalid source ID or range"),
+            ("[001-003]\nMissing end", "Missing source ID 004"),
+        )
+        ledger = self.root / "ledger.json"
+        translation = self.root / "draft.txt"
+        output = self.root / "reviewed.json"
+        translation_batch.save_once(ledger, self.ledger)
+        for body, expected in cases:
+            with self.subTest(expected=expected):
+                translation.write_text(self.response(body), encoding="utf-8")
+                argv = ["translation_batch.py", "commit", str(ledger), str(translation), str(output)]
+                stderr = io.StringIO()
+                with patch.object(sys, "argv", argv), redirect_stderr(stderr), self.assertRaises(SystemExit):
+                    translation_batch.main()
+                self.assertIn(expected, stderr.getvalue())
+                self.assertFalse(output.exists())
+
+    def test_old_draft_cannot_be_used_with_new_source_in_same_slots(self):
+        self.first.write_text("Earlier overlap.\n\nReplacement passage", encoding="utf-8")
+        changed = translation_batch.prepare(
+            [self.first, self.second], root=self.root, unit="chapter-1", first_block=2, last_block=3,
+        )
+        with self.assertRaisesRegex(ValueError, "matching !batch line"):
+            translation_batch.checked_batch(changed, self.response("[001-004]\nPrior draft"))
+
+    def test_retries_keep_an_existing_checkpoint(self):
+        path = self.root / "ledger.json"
+        translation_batch.save_once(path, self.ledger)
+        original = path.read_bytes()
+        translation_batch.save_once(path, self.ledger)
+        with self.assertRaisesRegex(ValueError, "Existing file differs"):
+            translation_batch.save_once(path, {"unexpected": True})
+        self.assertEqual(path.read_bytes(), original)
+
+
+if __name__ == "__main__":
+    unittest.main()
