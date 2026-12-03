@@ -176,6 +176,27 @@ class SourceStageTests(unittest.TestCase):
         art.paste("white", (75, 0, 100, 100))
         self.assertFalse(capture_pages.loading_panel(art, [150, 170]))
 
+    def test_focus_and_image_write_failures_do_not_advance_or_index(self):
+        for failure in ('focus', 'write'):
+            reader = Reader([spread(12,13)])
+            if failure == 'focus':
+                reader.grab = lambda: (_ for _ in ()).throw(RuntimeError('focus changed'))
+                context = patch.object(capture_pages, 'write_png', wraps=capture_pages.write_png)
+            else:
+                context = patch.object(capture_pages, 'write_png', side_effect=OSError('write failed'))
+            with context, self.assertRaises((RuntimeError,OSError)):
+                capture_pages.capture(reader, PROFILE, self.index, 12, 15, label, timeout=.02)
+            self.assertFalse(self.index.exists())
+            self.assertEqual(reader.turns, 0)
+
+    def test_unnumbered_or_identical_blank_pages_remain_explicit_ambiguities(self):
+        for image in (Image.new('RGB',(60,40),'white'), Image.new('RGB',(60,40),'black')):
+            reader = Reader([image,image])
+            with self.assertRaisesRegex(RuntimeError, 'expected page'):
+                capture_pages.capture(reader, PROFILE, self.index, 12, 13, label, timeout=.01)
+            self.assertFalse(self.index.exists())
+            self.assertEqual(reader.turns,0)
+
     def test_import_keeps_input_order_and_validates_decode(self):
         first, second = self.root / "z.png", self.root / "a.png"
         spread(12, None).save(first)

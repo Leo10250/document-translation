@@ -1,8 +1,8 @@
-# Refactor validation — 2026-12-03
+# Implementation validation — 2026-12-03
 
 ## Automated checks
 
-The amended implementation passes 51 synthetic regression tests using:
+The implementation passes 70 offline regression tests (baseline: 51) using:
 
 ```text
 python -B -m unittest discover -s tests -v
@@ -29,9 +29,17 @@ The standalone path omits `pred_markdown_style`, while the internal image-array 
 
 The native no-line fallback can create body-text lines from non-text detections. Source preparation reconciles those lines against XML layout blocks and flags overlaps instead of treating nonempty TXT or body-text TYPE as evidence of prose.
 
-## Remaining integration checks
+## Real-model and export integration
 
-No representative book captures are present in this repository/workspace, and no default ONNX weights were present in the inspected model cache. Real-book inference, live reader capture, and reader-preview/EPUBCheck integration were not performed. No real-world OCR accuracy, throughput, token reduction, or inspection-effort improvement is claimed. Synthetic engine tests mock inference; the installed XML-parser reproduction is not an OCR accuracy test.
+The authorized external experiment now contains a frozen 36-page/734-line benchmark, real-model candidates, 12 controlled typography layouts, an isolated full-volume source-inventory audit, and a separately built EPUB. Real book data and model weights remain outside this repository. Full results, negative findings, adoption decisions and limitations are recorded in [EXPERIMENT_RESULTS.md](EXPERIMENT_RESULTS.md). Ordinary tests remain offline and use synthetic native output.
+
+Long-column splitting failed its held-out adoption gate: 54 to 68 character errors across 24 pages. It remains opt-in, evidence-reviewed recovery. Source/order persistence, stale-evidence rejection, global inventory reconciliation, atomic grouped reviews, advisory boundaries, optional reader discovery and cover-only rendering have behavioral regression coverage.
+
+The full-volume confirmation copy passed the bound-source audit and built-in EPUB verifier. Its 3,512 accepted blocks retained their exact sequence/content, and all 19 artwork resources matched the original packaged bytes. Official EPUBCheck 5.4.0 reported 0 fatal / 0 errors / 0 warnings. Sumatra CLI renders were inspected at 96 and 144 DPI. No GUI font-size/reflow or interactive contents check is claimed.
+
+An independent four-page authored-book forward test found and resolved text/order/art defects using the revised skill, preserved its reviewed state across a zero-inference cache resume, and produced a source-complete, EPUBCheck-clean Chinese/Japanese test EPUB. Parent verification checked its corrected source against withheld references and reran source/core-EPUB validation. A pixel-change fault in the full-volume copy blocked export without changing accepted batches or the prior EPUB; restoring that copied input returned validation to complete.
+
+The original EPUB hash is unchanged. The protected-file audit has one unresolved initial-baseline discrepancy in a pre-existing evidence PNG; current pixels and unchanged source review/sidecar hashes agree. See the results report; do not describe preservation as a clean 2,877-file hash match.
 
 For the fresh book project, run a representative pilot before scaling up. Include dense prose, dialogue, headings, ruby, horizontal text, mixed artwork/prose, artwork-only pages, and spread compositions. Use manually verified source text as ground truth, and record:
 
@@ -45,4 +53,4 @@ Compare historical Tesseract results if available; do not add it back as a docum
 
 ## Deliberately deferred
 
-GPU optimization, sophisticated full-spread reconstruction, automatic composition merging, exact character boxes, advanced paragraph reconstruction, and comprehensive ruby transcription remain deferred. CPU, conservative line passages, basic coordinate-filtered import, and page/line evidence lookup are the initial supported path. Legacy accepted manifests remain compatible but gain revision guarantees only when new tracked batches are prepared deliberately.
+The planned comparative live capture trials and pending unnumbered-frame automation remain unvalidated; existing identity/loading/focus/write guards remain enforced. Generic density/repetition/ink/order warnings did not establish sufficient general benefit. GPU optimization, automatic composition merging, exact character boxes, advanced paragraph reconstruction, and comprehensive ruby transcription remain deferred. Legacy accepted manifests remain compatible and explicitly report source scope as unbound until deliberately upgraded.

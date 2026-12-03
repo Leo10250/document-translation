@@ -54,6 +54,8 @@ The source map contains detailed metadata for scripts. The agent normally reads 
 
 Every recognized line is included, excluded with a reason, or flagged for review; mappings cannot silently drop or duplicate lines. Use finite, unique upstream ORDER when available; otherwise retain native XML order and report the limitation. Keep text-block membership. Never globally sort columns by X, rewrite awkward prose, infer missing text, or silently deduplicate repetition.
 
+Native line `confidence`/XML `CONF` is detector confidence. Normalized v2 maps label it `confidence_kind: detection` and leave `recognition_confidence` unknown. High values do not rule out omitted phrases, duplicated wording, small-kana errors, or incorrect names.
+
 **V2.0.0 standalone CLI limitation:** its detection-to-XML records omit pred_markdown_style, so emitted PRED_MARKDOWN can be default zero. The internal array path supplies the field. The current runner uses the official directory CLI and does not trust these formatting predictions. It retains physical lines as conservative passages; the existing batch helper can merge/split them. No upstream patch or elaborate paragraph reconstruction is required.
 
 Repeated/overlapping regions, cross-page lines, empty expected text pages, invalid coordinates, and text overlapping non-text layout blocks remain reviewable. Body-text TYPE is not proof of narrative content: upstream's no-line fallback can recognize artwork detections and label them as body text. Captions/embedded text are retained for review, not silently discarded.
@@ -89,6 +91,24 @@ python -B <skill-dir>/scripts/inspect_source.py correct <source-map.json> p00012
 ```
 
 Omit --text to accept an uncertain line unchanged. Evidence must match the capture and contain the line. Corrections retain before/after text, source identity, location, evidence, and reason. Cache reuse preserves them; changed source/OCR requires affected decisions to be revalidated. Stale corrections are surfaced, never blindly reapplied.
+
+For a verified reading-order repair, use full-page evidence and list **every raw line ID exactly once**, including excluded IDs:
+
+```text
+python -B <skill-dir>/scripts/inspect_source.py order <source-map.json> p00012-l0002 p00012-l0001 --reason "Sequence verified against original page" --evidence <page-crop.png>
+```
+
+This stores a supported `order_review`, applies it before neighbor-sensitive passage revisions, and replays it on cached normalization. Changed pixels, raw identity, line IDs, or missing/changed evidence block reuse. Older project-specific order metadata is not automatically upgraded; reverify it through this command.
+
+After individually reading several lines in the same evidence image, `inspect_source.py review-lines <source-map.json> <decisions.json> --evidence <crop.png>` saves up to 32 explicit decisions atomically. The JSON object contains `decisions`, each with `id`, `reason`, optional `after`, and optional `decision` (`included` by default). Use one disposition per group; each line retains its own evidence and decision. Invalid/stale evidence or any invalid decision prevents the whole save. Grouping saves calls; it does not replace reading the evidence.
+
+For an already suspicious long vertical column, an opt-in same-engine experiment is available:
+
+```text
+python -B <skill-dir>/scripts/recognition_candidate.py <source-map.json> <candidate-directory> p00012-l0002
+```
+
+Run in the NDLOCR v2 environment with existing weights. It retains a separate, fingerprinted full-column repeat and two-segment candidate in original-pixel coordinates. It never modifies source maps or native OCR triplets. Inspect the original line and split boundary, then accept only verified wording with `inspect_source.py correct`. Splitting fixed severe development omissions but **increased** held-out errors (54 to 68 across 24 pages); do not apply it to ordinary columns or treat agreement as proof. No generic density/ink/repetition warning rule currently has sufficient evidence for automatic production use.
 
 An invalid line without usable coordinates can be explicitly excluded using full-page evidence. For a visually confirmed out-of-bounds layout false positive, use `inspect_source.py exclude-block <source-map.json> <reported-block-id> --reason "Verified false detection" --evidence <page-crop.png>`. These are recorded review decisions, not silent normalization omissions.
 

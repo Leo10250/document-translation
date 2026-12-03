@@ -8,6 +8,12 @@ Use the host's browser controls if they can identify the reader and return a com
 
 Choose one stable layout. Check the page-turn key on adjacent pages, the order of a spread, and a sample with a loading panel or single page when possible. Set a narrow title fragment specific to the intended reader. Keep the pointer and any changing reader overlays outside the saved region.
 
+Prefer a supported keyboard shortcut to a fading fullscreen button after verifying its actual effect. Browser fullscreen and reader fullscreen can produce different geometry; F11 is not a universal reader shortcut. Record the successful gesture and resulting viewport, wait for fullscreen notices/toolbars to disappear, and recalibrate before capture. Reobserve a transient control before using it instead of repeatedly clicking its old position.
+
+Park the pointer outside saved content through a host-supported move operation, or have the user position it when no such operation exists. Check a saved pilot image for the real pointer and any automation overlay. Identical frames can still contain a static cursor; frame stability cannot detect this defect. Do not hide the global OS cursor or crop source margins to conceal it.
+
+Use a short capture/OCR pilot to discover layout or recognition problems, then bulk capture with structural checks. Targeted inspection during acquisition is justified by an identified exception, loading ambiguity, or a failed pilot. It is not a requirement to OCR and visually reread every page before the next capture. Resume capture after the affected configuration is verified.
+
 ## Configure the Windows adapter
 
 Save a project-local JSON profile. These coordinates illustrate the format. Calibrate on a sample from the actual reader.
@@ -30,6 +36,8 @@ Save a project-local JSON profile. These coordinates illustrate the format. Cali
 - `region` is relative to the window. Page `crop` and `label` are both relative to the **saved frame**, using normalized `[left, top, right, bottom]` coordinates. Configure one slot for single pages and two for spreads, in reading order. Include the entire page in the crop. Keep the label crop tight.
 - Use `left`, `right`, `pageup`, or `pagedown`. Use `--observe` when the user turns pages. If a numbered spread has only one printed page and a white opposite side, map its starting printed number to its zero-based slot in `single_pages`.
 - Set `loading_gray` to the measured neutral-gray loading range where useful. Leave it out for other readers. Handle unnumbered covers, foldouts, or ambiguous illustration spreads as separate manual captures and index their actual locations. Review important artwork at full spread size.
+
+For an unnumbered capture, keep its logical ID separate from a printed label. Record the visible reader position if available, the observed art/text anchor, geometry, and verified neighboring anchors in project notes. A missing label neither classifies the page nor proves identity. Do not repeatedly retry numeric OCR for a known unnumbered page or disable identity/loading checks for the numbered loop. Two identical blank pages remain ambiguous until verified by navigation evidence. A general pending-frame automation path is not yet validated.
 
 ```text
 python -B <skill-dir>/scripts/capture_pages.py sample <profile.json> <calibration.png>

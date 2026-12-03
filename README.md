@@ -15,9 +15,9 @@ Import the [document-translation](document-translation/) directory using your ag
 
 Install OCR in an isolated Python environment: `python -m pip install ndlocr-lite==2.0.0 Pillow`. Use the runner's `--python` option to select that environment. The official CLI downloads missing default weights on first OCR execution; subsequent runs reuse its model cache. CPU is the baseline. This skill adds no GPU requirement or alternative document OCR engine.
 
-The agent normally reads numbered normalized text. Native TXT/JSON/XML and original images remain local evidence; scripts handle source lookup, line coverage, illustration crops, and cache reuse. Prepared and accepted blocks track source revisions, so a correction can flag an affected translation without discarding it. Legacy project manifests remain usable.
+The agent normally reads numbered normalized text. Native TXT/JSON/XML and original images remain local evidence; scripts handle source lookup, line coverage, illustration crops, and cache reuse. Evidence-bound text/order reviews survive normalization rebuilds. New source inventory bindings reconcile accepted references with all known passages and artwork. Legacy project manifests remain usable and explicitly unbound. Optional Sumatra previews remain separate from EPUB conformance and visual approval.
 
-See [the amended refactor plan](REFACTOR_PLAN.md) for scope and deferred work, and [validation notes](VALIDATION.md) for measured checks and remaining integration gaps.
+See [the experiment/implementation plan](IMPROVEMENT_PLAN.md), [experiment decisions](EXPERIMENT_RESULTS.md), and [validation notes](VALIDATION.md). Long-column splitting remains opt-in recovery: it helped selected failures but worsened the broader held-out sample. Confidence values describe detection, not transcription accuracy.
 
 Run the synthetic regressions:
 

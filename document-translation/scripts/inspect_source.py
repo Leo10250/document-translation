@@ -12,7 +12,7 @@ import sys
 from PIL import Image, ImageOps
 
 from source_files import digest, file_digest, indexed_pages, positive_int, read_json, save_atomic, save_json
-from source_text import contains, reference_issue, refresh, relative_path, save_source, source_document
+from source_text import contains, order_identity, reference_issue, refresh, relative_path, save_source, source_document
 
 
 def checked_source(path):
@@ -103,9 +103,28 @@ def check_evidence(document, image, line_id=None, bounds=None):
 
 
 def review_line(path, line_id, *, after=None, decision="included", reason, image):
+    return review_lines(path, [{'id': line_id, 'after': after, 'decision': decision, 'reason': reason}], image=image)
+
+
+def review_lines(path, decisions, *, image):
+    """One atomic save for a bounded, homogeneous set of individually viewed lines."""
+    if not isinstance(decisions, list) or not 1 <= len(decisions) <= 32:
+        raise ValueError('Supply 1–32 explicit line decisions')
+    ids = [d['id'] for d in decisions]
+    if len(set(ids)) != len(ids) or len({d.get('decision', 'included') for d in decisions}) != 1:
+        raise ValueError('Use unique IDs and homogeneous dispositions; review mixed cases separately')
+    document = checked_source(path)
+    for decision in decisions:
+        store_line_review(document, decision['id'], after=decision.get('after'),
+                          decision=decision.get('decision', 'included'), reason=decision['reason'], image=image, root=path.parent)
+    updated = refresh(document)
+    save_source(path, updated)
+    return updated
+
+
+def store_line_review(document, line_id, *, after, decision, reason, image, root):
     if not reason.strip() or decision not in ("included", "excluded"):
         raise ValueError("A reviewed disposition and reason are required")
-    document = checked_source(path)
     line = next((line for line in document["lines"] if line["id"] == line_id), None)
     if not line:
         raise ValueError("Unknown source line")
@@ -121,12 +140,9 @@ def review_line(path, line_id, *, after=None, decision="included", reason, image
     document["reviews"][line_id] = {
         "pixel_digest": document["source"]["pixel_digest"], "raw_key": document["raw_key"],
         "before": line["raw_text"], "after": after, "bbox": line["bbox"],
-        "decision": decision, "reason": reason, "evidence": relative_path(image, path.parent),
+        "decision": decision, "reason": reason, "evidence": relative_path(image, root),
         "evidence_sha256": file_digest(image),
     }
-    updated = refresh(document)
-    save_source(path, updated)
-    return updated
 
 
 def review_page(path, *, kind, reason, image):
@@ -141,6 +157,24 @@ def review_page(path, *, kind, reason, image):
     updated = refresh(document)
     save_source(path, updated)
     return {"page": document["page_id"], "kind": updated["kind"], "issues": updated["issues"]}
+
+
+def review_order(path, ids, *, reason, image):
+    document = checked_source(path)
+    existing = [line['id'] for line in document['lines']]
+    if len(ids) != len(existing) or len(set(ids)) != len(ids) or set(ids) != set(existing):
+        raise ValueError('Order must be a unique permutation of every raw line ID, including excluded lines')
+    if not reason.strip():
+        raise ValueError('A visual reading-order review reason is required')
+    check_evidence(document, image, bounds=document['source']['crop_box'])
+    document['order_review'] = {
+        'ids': list(ids), 'raw_identity': order_identity(document),
+        'pixel_digest': document['source']['pixel_digest'], 'raw_key': document['raw_key'],
+        'reason': reason, 'evidence': relative_path(image, path.parent), 'evidence_sha256': file_digest(image),
+    }
+    updated = refresh(document)
+    save_source(path, updated)
+    return updated
 
 
 def review_figure(path, figure_id, *, bounds=None, reason, image, reject=False):
@@ -276,6 +310,15 @@ def main():
     page.add_argument("--kind", choices=("blank", "illustration"), required=True)
     page.add_argument("--reason", required=True)
     page.add_argument("--evidence", type=Path, required=True)
+    order = commands.add_parser('order', help='Persist an original-image-verified full reading sequence')
+    order.add_argument('source', type=Path)
+    order.add_argument('ids', nargs='+')
+    order.add_argument('--reason', required=True)
+    order.add_argument('--evidence', type=Path, required=True)
+    group = commands.add_parser('review-lines', help='Atomic explicit decisions for 1–32 viewed lines')
+    group.add_argument('source', type=Path)
+    group.add_argument('decisions', type=Path, help='JSON object with a decisions array: id, reason, optional after/decision')
+    group.add_argument('--evidence', type=Path, required=True)
     args = parser.parse_args()
     try:
         source = args.source.resolve()
@@ -307,6 +350,12 @@ def main():
             result = exclude_block(source, args.id, reason=args.reason, image=args.evidence.resolve())
         elif args.command == "page":
             result = review_page(source, kind=args.kind, reason=args.reason, image=args.evidence.resolve())
+        elif args.command == 'order':
+            doc = review_order(source, args.ids, reason=args.reason, image=args.evidence.resolve())
+            result = {'page': doc['page_id'], 'order': [p['id'] for p in doc['passages']]}
+        elif args.command == 'review-lines':
+            doc = review_lines(source, read_json(args.decisions)['decisions'], image=args.evidence.resolve())
+            result = {'page': doc['page_id'], 'coverage': doc['coverage']}
         elif args.command == "contact-sheets":
             result = contact_sheets(source, args.output, columns=args.columns)
         else:

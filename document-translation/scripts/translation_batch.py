@@ -62,7 +62,37 @@ def prepare(files, *, root, unit, first_block=1, last_block=None):
                 "text": blocks[number - 1],
                 "source_ref": reference,
             })
-    return {"schema_version": 1, "unit": unit, "passages": passages}
+    next_anchor = {'after_file': location.as_posix(), 'after_block': stop, 'requires_next_file': True}
+    if stop < len(blocks):
+        next_anchor = {'file': location.as_posix(), 'block': stop + 1, 'text': blocks[stop]}
+        if document:
+            source = document['passages'][stop]
+            next_anchor['source_ref'] = {'file': relative_path(map_path, root), 'passage': source['id'], 'revision': source['revision']}
+    return {"schema_version": 1, "unit": unit, "passages": passages, 'next_anchor': next_anchor}
+
+
+def boundary_warnings(ledger):
+    pairs = {'「': '」', '『': '』', '（': '）', '【': '】', '《': '》'}
+    stack = []
+    for passage in ledger['passages']:
+        for char in passage['text']:
+            if char in pairs:
+                stack.append(pairs[char])
+            elif stack and char == stack[-1]:
+                stack.pop()
+    warnings = []
+    tail = ledger['passages'][-1]['text']
+    if stack:
+        warnings.append({'code': 'open_quotation', 'detail': 'Selected scope ends inside a quotation/bracket', 'expected': ''.join(stack[::-1])})
+    if tail[-1] not in TERMINAL:
+        warnings.append({'code': 'possible_continuation', 'detail': 'Selected scope may continue past this boundary'})
+    return [{**w, 'tail': tail, 'next_anchor': ledger.get('next_anchor')} for w in warnings]
+
+
+def target_warnings(targets):
+    return [{'code': 'dialogue_single_newline', 'paragraph': index + 1,
+             'detail': 'Consecutive dialogue uses a single newline; HTML collapses it. Use blank lines for separate paragraphs.'}
+            for index, text in enumerate(targets) if re.search(r'[」』”"]\n[ \t]*[「『“"]', text)]
 
 
 def batch_marker(ledger):
@@ -78,6 +108,9 @@ def preview(ledger):
         if (number < len(passages) and passage["file"] != passages[number]["file"]
                 and passage["text"][-1] not in TERMINAL):
             lines.append("(Check whether this continues into the next source file.)")
+    for warning in boundary_warnings(ledger):
+        anchor = {k: v for k, v in (warning['next_anchor'] or {}).items() if k not in ('text', 'source_ref')}
+        lines.extend(['', f"(Review boundary: {warning['detail']}; next anchor: {anchor})"])
     return "\n".join(lines)
 
 
@@ -167,6 +200,8 @@ def checked_batch(ledger, response, *, root=None):
         raise ValueError("The staged text unit must include at least one translated passage")
     return {
         "units": [{"id": unit, "blocks": blocks}],
+        'review_warnings': [{'block': index, **warning} for index, block in enumerate(blocks, 1)
+                            for warning in target_warnings(block['target'])],
         "coverage": {
             "batch": marker.split()[1],
             "locations": [

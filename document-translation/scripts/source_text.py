@@ -15,7 +15,12 @@ from xml.etree import ElementTree as ET
 from source_files import digest, file_digest, read_json, save_atomic, save_json
 
 
-NORMALIZATION_VERSION = 1
+NORMALIZATION_VERSION = 2
+
+
+def order_identity(document):
+    """Bind an order decision to raw lines, independent of the reviewed sequence."""
+    return digest(sorted((line['id'], line['raw_text'], line['bbox']) for line in document['lines']))
 
 
 def rectangle(element):
@@ -96,6 +101,7 @@ def parse_source(page_id, identity, xml_page, *, raw_key, input_box, provenance,
     for index, element in enumerate(xml_page.iter("LINE"), 1):
         line = {"id": f"{page_id}-l{index:04}", "raw_text": element.get("STRING", ""),
                 "type": element.get("TYPE", ""), "confidence": element.get("CONF"),
+                'confidence_kind': 'detection', 'recognition_confidence': None,
                 "order": element.get("ORDER"), "pred_markdown": element.get("PRED_MARKDOWN"),
                 "detected_status": "included", "detected_reason": "ordered OCR line"}
         node = parent.get(element)
@@ -176,6 +182,20 @@ def refresh(document):
     document["issues"] = deepcopy(document["base_issues"])
     document["indexed_kind"] = document.get("indexed_kind", document["kind"])
     document["kind"] = document["indexed_kind"]
+    review = document.get('order_review')
+    if review:
+        ids = [line['id'] for line in document['lines']]
+        if (review.get('pixel_digest') == document['source']['pixel_digest']
+                and review.get('raw_key') == document['raw_key']
+                and review.get('raw_identity') == order_identity(document)
+                and len(review.get('ids', [])) == len(ids)
+                and len(set(review.get('ids', []))) == len(ids)
+                and set(review.get('ids', [])) == set(ids)):
+            by_id = {line['id']: line for line in document['lines']}
+            document['lines'] = [by_id[key] for key in review['ids']]
+        else:
+            document['issues'].append({'code': 'stale_order_review', 'blocking': True,
+                                       'detail': 'Reading-order review needs revalidation against current pixels/raw lines'})
     for block_id, review in document.get("block_reviews", {}).items():
         if review["pixel_digest"] == document["source"]["pixel_digest"] and review["raw_key"] == document["raw_key"]:
             document["issues"] = [issue for issue in document["issues"] if not (issue["code"] == "invalid_block" and issue.get("block") == block_id)]
@@ -252,6 +272,17 @@ def source_document(path):
         raise ValueError(f"Expected a source map: {path}")
     validate_coverage(document)
     document["source"]["image"] = str((path.parent / document["source"]["image"]).resolve())
+    review = document.get('order_review')
+    if review:
+        # Resolve paths only at the filesystem boundary, so relocation is supported.
+        document = refresh(document)
+        try:
+            evidence = path.parent / review['evidence']
+            if file_digest(evidence) != review['evidence_sha256']:
+                raise ValueError('Evidence bytes changed')
+        except (OSError, KeyError, ValueError):
+            document['issues'].append({'code': 'stale_order_evidence', 'blocking': True,
+                                       'detail': 'Reading-order evidence changed or is unavailable'})
     return document
 
 

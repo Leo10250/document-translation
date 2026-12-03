@@ -145,6 +145,7 @@ def extract_figures(document, output, previous=None):
             if decoded.size != (region[2] - region[0], region[3] - region[1]):
                 raise ValueError("Extracted illustration geometry differs")
         figure["image"] = relative_path(file, output / "source")
+        figure['image_sha256'] = file_digest(file)
 
 
 def batch(index_path, output, python=sys.executable, *, batch_size=16, timeout=600,
@@ -188,6 +189,8 @@ def batch(index_path, output, python=sys.executable, *, batch_size=16, timeout=6
         doc["raw"] = relative_path(directory / page.id, source_path.parent)
         doc["reviews"] = previous.get("reviews", {})
         doc["block_reviews"] = previous.get("block_reviews", {})
+        if 'order_review' in previous:
+            doc['order_review'] = previous['order_review']
         for figure in previous.get("figures", []):
             if figure.get("manual"):
                 if figure.get("pixel_digest") != identity["pixel_digest"]:

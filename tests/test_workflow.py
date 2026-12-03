@@ -141,6 +141,29 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(book.read("EPUB/media/river.png"), PNG)
         self.assertFalse(list(self.root.glob("*.tmp")))
 
+    def test_cover_only_heading_is_optional_and_navigation_and_art_remain(self):
+        self.manifest['units'] = [{'id': 'u01', 'kind': 'illustration', 'locator': 'Unnumbered cover'}]
+        self.manifest['figures'][0]['cover'] = True
+        self.manifest['batches'][0]['show_heading'] = False
+        self.write_json('reviewed/b01.json', {'units': [{'id': 'u01', 'blocks': [{'figure': 'river'}]}]})
+        self.write_manifest()
+        output = self.root/'cover.epub'
+        self.command('build_epub.py', output)
+        self.command('validate.py', '--epub', output, '--require-complete')
+        with ZipFile(output) as book:
+            page = ET.fromstring(book.read('EPUB/section-chapter-1.xhtml'))
+            self.assertIsNone(page.find(f'.//{HTML}h1'))
+            self.assertEqual(book.read('EPUB/media/river.png'), PNG)
+            self.assertEqual(ET.fromstring(book.read('EPUB/nav.xhtml')).find(f'.//{HTML}a').text, 'النهر')
+        self.manifest['figures'][0]['cover'] = False
+        self.write_manifest()
+        self.assertIn('solely the cover', self.command('build_epub.py', output, success=False).stderr)
+
+    def test_meaningful_text_heading_cannot_be_suppressed(self):
+        self.manifest['batches'][0]['show_heading'] = False
+        self.write_manifest()
+        self.assertIn('solely the cover', self.command('validate.py', success=False).stderr)
+
     def test_gap_and_duplicate_are_rejected(self):
         self.write_json("reviewed/b01.json", {"units": [self.first[0], self.second[0]]})
         failure = self.command("validate.py", success=False)

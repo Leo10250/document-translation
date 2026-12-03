@@ -126,6 +126,7 @@ class Section:
     id: str
     title: str
     blocks: list[dict] = field(default_factory=list)
+    show_heading: bool = True
 
     @property
     def href(self):
@@ -141,10 +142,12 @@ class Project:
     figures: dict[str, Figure]
     files: set[Path]
     source_issues: list[dict] = field(default_factory=list)
+    scope_issues: list[dict] = field(default_factory=list)
+    source_scope: str = 'legacy-unbound'
 
     @property
     def complete(self):
-        return self.document["inventory_complete"] and self.reviewed == len(self.units) and not self.source_issues
+        return self.document["inventory_complete"] and self.reviewed == len(self.units) and not self.source_issues and not self.scope_issues
 
     @property
     def last_locator(self):
@@ -169,6 +172,8 @@ class Project:
             "next_unit": vars(self.units[self.reviewed]) if self.reviewed < len(self.units) else None,
             "figures_in_reviewed_units": len(self.figures),
             "source_review_required": self.source_issues,
+            'source_scope': self.source_scope,
+            'source_scope_issues': self.scope_issues,
         }
 
 
@@ -290,21 +295,26 @@ def read_project(manifest):
     used_figures = {}
     reviewed_count = 0
     source_issues, source_cache = [], {}
+    accepted_batches = []
     for entry in array(raw, "batches", "manifest"):
         require(isinstance(entry, dict), "Each batch must be an object")
         key = ident(entry, "id", "batch")
         unique(batches, key, "batch")
         section_id = ident(entry, "section", key)
         title = label(entry, "title", key)
+        show_heading = entry.get('show_heading', True)
+        require(type(show_heading) is bool, 'show_heading must be a boolean')
         if not sections or sections[-1].id != section_id:
             unique(section_ids, section_id, "noncontiguous section")
-            sections.append(Section(section_id, title))
+            sections.append(Section(section_id, title, show_heading=show_heading))
         section = sections[-1]
         require(section.title == title, f"Inconsistent title for section: {section_id}")
+        require(section.show_heading == show_heading, f'Inconsistent heading setting for section: {section_id}')
         path = project_path(manifest.parent, label(entry, "path", key))
         require(path not in files, f"Duplicate reviewed file: {path}")
         files.add(path)
         batch_data = read_object(path)
+        accepted_batches.append((path, batch_data))
         records = array(batch_data, "units", str(path))
         require(records, f"A reviewed batch must contain at least one unit: {key}")
         for record in records:
@@ -334,17 +344,31 @@ def read_project(manifest):
                     if issue:
                         source_issues.append({"batch": key, "skipped": group["first"], "status": "review_required", "reason": issue})
     files.update(figure.path for figures in by_unit.values() for figure in figures.values())
+    for section in sections:
+        if not section.show_heading:
+            require(len(section.blocks) == 1 and 'figure' in section.blocks[0]
+                    and used_figures[section.blocks[0]['figure']].cover,
+                    'Only a section containing solely the cover figure may omit its synthetic heading')
+    scope_issues, source_scope = [], 'legacy-unbound'
+    if 'source_inventory' in raw:
+        from source_inventory import audit
+        try:
+            scope_issues = audit(raw['source_inventory'], manifest.parent, accepted_batches, raw.get('figures', []))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            scope_issues = [{'reason': f'Source inventory unavailable: {exc}', 'blocking': True}]
+        source_scope = 'incomplete' if scope_issues else 'complete'
     return Project(document, units, reviewed_count, [section for section in sections if section.blocks],
-                   used_figures, files, source_issues)
+                   used_figures, files, source_issues, scope_issues, source_scope)
 
 
 def verify_section(node, section, project, *, preview_last):
     body = node.find(f"{HTML}body/{HTML}section")
-    require(body is not None and body.findtext(f"{HTML}h1") == section.title,
-            f"Invalid heading for {section.id}")
+    require(body is not None, f'Missing section {section.id}')
     children = list(body)
-    require(children and children[0].tag == f"{HTML}h1", f"Missing section heading: {section.id}")
-    position = 1
+    if section.show_heading:
+        require(children and children[0].tag == f'{HTML}h1' and children[0].text == section.title,
+                f'Invalid heading for {section.id}')
+    position = int(section.show_heading)
     for block in section.blocks:
         name = f"{section.id} at element {position}"
         if "target" in block:
@@ -445,6 +469,7 @@ def main():
             checkpoint["epub_verified"] = True
         print(json.dumps(checkpoint, ensure_ascii=True, indent=2))
         require(not project.source_issues, "Source review required; accepted translations were retained")
+        require(not any(i.get('blocking') for i in project.scope_issues), 'Source inventory integrity review required')
     except (BadZipFile, ET.ParseError, KeyError, OSError, ValueError) as exc:
         parser.exit(1, f"Validation failed: {exc}\n")
 

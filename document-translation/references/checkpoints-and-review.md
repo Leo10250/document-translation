@@ -38,6 +38,8 @@ A second target paragraph.
 
 Preparation preserves the selected source text and locator for each short ID. Page-end hints prompt review of a possible continuation. Commit checks that every selected passage is covered once and in order, then saves one text unit in the existing portable batch format with a coverage record. Identical retries reuse existing output. The agent checks meaning, voice, OCR readings, and actual source scope. Use the existing project validation and checkpoint step to accept the staged batch. Place any in-scope figures and scene breaks using the existing project format.
 
+New ledgers retain `next_anchor`: the exact next block/reference within the last input file, or an explicit request for the next file after its selected end. This is context, not translated coverage. Boundary warnings show the selected tail and that anchor when punctuation or unclosed nested quotations suggest continuation; acknowledge intentional cuts in project notes. Commit also reports consecutive dialogue separated only by a single newline. Use blank lines for separate target paragraphs: ordinary soft wraps, addresses, and poetry are not automatically restructured. Warnings do not rewrite or reject legitimate prose.
+
 Prepared passages reference stable source IDs and revision digests. Commit rereads current source revisions and rejects a stale pending ledger. Accepted text blocks keep one `source_refs` entry per source passage; paths are relative to the accepted batch file, including when it lives in a reviewed subdirectory. Accessible text inputs use paragraph-content revisions. Source maps additionally retain original-image evidence. Keep these dependencies with the project when moving it.
 
 A verified source correction retains accepted Chinese text but makes affected block references stale. `validate.py` reports their unit/block IDs under `source_review_required` and exits unsuccessfully; the EPUB builder blocks export, including partial export. Unaffected blocks remain current. Prepare corrected passages in a new ledger, review the existing Chinese against the corrected Japanese, and stage a replacement batch under a new filename before atomically updating the manifest. Do not advance the checkpoint or bypass the revision check by editing digests. Legacy accepted files without source references remain supported, but cannot claim automatic source-revision verification.
@@ -98,6 +100,27 @@ The file `reviewed/01.json` would contain:
 - List batches in reading order, covering a continuous prefix of inventory units. When several batches share a section, reuse its ID and title, then append the next batch. An accepted text unit needs at least one aligned block. Source and target paragraphs within a block can differ in count. Use `{"break": true}` to preserve an intentional scene or section break. Use one `{"figure": "id"}` in its owning unit, at its precise position.
 - Illustration-only units consist of their figure blocks. Use an inline figure in a text unit when it belongs inside the prose. Use an illustration-only unit and section for a standalone plate, cover, or part divider. Include meaningful `alt`, optional translated `caption` as an array of paragraphs, and optionally `"cover": true` on one figure. Intentional blanks have empty blocks and contribute to coverage. Reflowable exports may omit a physical blank page.
 - Run validation after appending a batch to a staged manifest. When resuming, validation reports the first uncovered unit or confirms complete declared coverage. If all known units are covered and the inventory remains open, confirm remaining source scope. Record unresolved text outside the accepted prefix until reviewed.
+
+## Source-wide inventory for new tracked projects
+
+In addition to translation units, bind the manifest to its actual captured source scope:
+
+```json
+"source_inventory": {
+  "index": "capture-index.json",
+  "maps": ["ocr/source/p00012.json", "ocr/source/p00013.json"],
+  "supplements": ["manual-source/verified-map-labels.txt"],
+  "complete": true
+}
+```
+
+List every logical page map in the bound index, including reviewed blanks/art, and each complete manually transcribed UTF-8 supplement. Set `complete` only after verifying the source terminal anchor. Keep all these paths inside the project. An accepted manifest figure also needs `source_ref: {"file": "ocr/source/p00012.json", "figure": "fig-native-id"}` linking it to accepted source artwork. A spread represented in multiple maps is packaged once.
+
+The audit derives coverage from actual accepted block references and explicit reasoned skip references, then reconciles `coverage.locations`. Missing known passages/pages, unfinished source scope, and missing accepted art prevent a full-completeness claim. Duplicates, wrong reading order, forged declarations, changed source text, mismatched pixels, or changed artwork bytes block even partial export. Legitimate merges, target paragraph splits, reviewed exclusions and manual supplements remain supported. Manually verify supplement placement and source headings/scene breaks; accounting cannot prove detection completeness or translation quality.
+
+Newly extracted artwork retains an `image_sha256` binding, so changing a shared accepted-art file is detected even when the manifest points to that same file. Older maps without this field compare against the current accepted asset only; rebuild original-pixel extraction deliberately when upgrading an older project to gain the saved-byte check.
+
+`validate.py` derives authoritative progress, source revision issues, and `source_scope` from current artifacts. Ignore stale auxiliary stage labels instead of maintaining a second state machine. `source_scope: legacy-unbound` preserves older manifests' declared-unit behavior and explicitly lacks the source-wide guarantee. Upgrade legacy projects deliberately in a separate manifest after reviewing their inventories; never rewrite accepted source digests merely to pass validation.
 
 ## Review language and layout
 

@@ -83,7 +83,8 @@ def loading_panel(page, gray_range):
     if gray_range is None:
         return False
     low, high = gray_range
-    pixels = list(page.convert("RGB").resize((24, 24), Image.Resampling.BOX).getdata())
+    sample = page.convert('RGB').resize((24, 24), Image.Resampling.BOX)
+    pixels = list(sample.get_flattened_data() if hasattr(sample, 'get_flattened_data') else sample.getdata())
     gray = sum(max(p) - min(p) <= 5 and low <= p[0] <= high for p in pixels)
     return gray >= len(pixels) * 0.85
 
