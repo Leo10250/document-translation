@@ -16,6 +16,7 @@ except ImportError as exc:
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "document-translation" / "scripts"))
 import capture_pages
 import ocr_images
+from ndl_fixtures import native
 
 
 PROFILE = {
@@ -135,25 +136,45 @@ class SourceStageTests(unittest.TestCase):
         self.index.write_text(json.dumps(index), encoding="utf-8")
         output = self.root / "ocr"
 
-        def run(recognize, model="model-v1"):
-            with patch.object(ocr_images, "tesseract_path", return_value="engine"), patch.object(
-                ocr_images, "model_fingerprint", return_value=([], model),
-            ), patch.object(ocr_images, "image_text", side_effect=recognize):
+        def run(fail_second=False, model="model-v1"):
+            def recognize(_python, inputs, results, **_kwargs):
+                for file in inputs.glob("*.png"):
+                    if fail_second and file.stem == "second":
+                        continue
+                    with Image.open(file) as page:
+                        native(results / file.stem, page.size, lines=[{"text": "朝だった。", "box": [10, 10, 15, 30]}])
+                return {"returncode": 1 if fail_second else 0, "detail": "synthetic failure"}
+
+            with patch.object(ocr_images, "runtime_fingerprint", return_value={"model": model}), patch.object(
+                ocr_images, "run_engine", side_effect=recognize,
+            ):
                 return [row["status"] for row in ocr_images.batch(
-                    self.index, output, "engine", language="eng", psm=6,
-                    tessdata=None, jobs=2, timeout=5, only=None,
+                    self.index, output, "engine", batch_size=3, timeout=5, only=None,
                 )]
 
-        def incomplete(_engine, image, _options, _timeout):
-            if image.getpixel((6, 0))[0] == 13:
-                return ""
-            return "The first page."
-
-        self.assertEqual(run(incomplete), ["recognized", "failed", "skipped"])
-        self.assertEqual(run(lambda *_: "Recovered second page."), ["cached", "recognized", "skipped"])
+        self.assertEqual(run(True), ["recognized", "failed", "recognized"])
+        self.assertEqual(run(), ["cached", "recognized", "cached"])
         spread(12, 14).save(image)
-        self.assertEqual(run(lambda *_: "Updated second page."), ["cached", "recognized", "skipped"])
-        self.assertEqual(run(lambda *_: "New model result.", "model-v2"), ["recognized", "recognized", "skipped"])
+        self.assertEqual(run(), ["cached", "recognized", "recognized"])
+        self.assertEqual(run(model="model-v2"), ["recognized", "recognized", "recognized"])
+
+    def test_loading_is_checked_independently_for_each_slot(self):
+        for slots in ((0,), (1,), (0, 1)):
+            with self.subTest(slots=slots):
+                frame = spread(12, 13)
+                for slot in slots:
+                    frame.paste((160, 160, 160), (30, 0, 60, 40) if slot == 0 else (0, 0, 30, 40))
+                reader = Reader([frame])
+                with self.assertRaisesRegex(RuntimeError, "loading panel"):
+                    capture_pages.capture(reader, PROFILE, self.index, 12, 13, label, timeout=0.015)
+                self.assertFalse(self.index.exists())
+                self.assertEqual(reader.turns, 0)
+
+    def test_grayscale_art_with_a_large_gray_region_is_not_a_loading_panel(self):
+        art = Image.new("RGB", (100, 100), (160, 160, 160))
+        art.paste("black", (0, 0, 25, 100))
+        art.paste("white", (75, 0, 100, 100))
+        self.assertFalse(capture_pages.loading_panel(art, [150, 170]))
 
     def test_import_keeps_input_order_and_validates_decode(self):
         first, second = self.root / "z.png", self.root / "a.png"

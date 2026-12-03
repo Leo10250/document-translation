@@ -5,15 +5,37 @@ from __future__ import annotations
 import argparse
 import hashlib
 from io import BytesIO
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import time
 
 from PIL import Image, ImageOps, ImageStat
 
-from ocr_images import image_text, tesseract_path
 from source_files import box, crop, digest, identifier, indexed_pages, positive_int, read_json, save_atomic, save_json
+
+
+def tesseract_path(configured):
+    executable = shutil.which(configured)
+    if executable is None:
+        raise ValueError("Tesseract was not found. Set --tesseract or add it to PATH for numeric labels.")
+    return str(Path(executable).resolve())
+
+
+def image_text(executable, image, options, timeout):
+    """Small numeric-label utility; independent of document OCR and its dependencies."""
+    buffer = BytesIO()
+    image.save(buffer, format="PNG", compress_level=1)
+    result = subprocess.run(
+        [executable, "stdin", "stdout", *options], input=buffer.getvalue(),
+        capture_output=True, timeout=timeout, check=False,
+        env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+    )
+    if result.returncode:
+        raise ValueError(f"Numeric label OCR failed: {result.stderr.decode('utf-8', errors='replace').strip()}")
+    return result.stdout.decode("utf-8")
 
 
 def read_profile(path):

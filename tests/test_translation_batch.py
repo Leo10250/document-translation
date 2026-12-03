@@ -46,7 +46,7 @@ class TranslationBatchTests(unittest.TestCase):
     def test_merge_split_and_skip_preserve_the_existing_batch_format(self):
         batch = translation_batch.checked_batch(self.ledger, self.response(
             "[001-002]\nUne phrase.\n\n[003]\nPremier.\n\nSecond.\n\n[004]\n!skip Running header"
-        ))
+        ), root=self.root)
         reviewed = batch["units"][0]
         verify_blocks(reviewed, Unit("chapter-1", "text", "Fixture"), {})
         self.assertEqual(reviewed["blocks"][0]["source"], ["First half", "of the sentence."])
@@ -84,7 +84,7 @@ class TranslationBatchTests(unittest.TestCase):
             [self.first, self.second], root=self.root, unit="chapter-1", first_block=2, last_block=3,
         )
         with self.assertRaisesRegex(ValueError, "matching !batch line"):
-            translation_batch.checked_batch(changed, self.response("[001-004]\nPrior draft"))
+            translation_batch.checked_batch(changed, self.response("[001-004]\nPrior draft"), root=self.root)
 
     def test_retries_keep_an_existing_checkpoint(self):
         path = self.root / "ledger.json"

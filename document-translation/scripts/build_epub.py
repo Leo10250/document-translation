@@ -131,6 +131,7 @@ def write_epub(path, project):
 
 def build(manifest, output, *, allow_partial):
     project = read_project(manifest)
+    require(not project.source_issues, "Source review required before export: " + str(project.source_issues))
     require(project.sections, "No reviewed sections to export")
     require(project.complete or allow_partial, "Checkpoint incomplete. Use --allow-partial for a preview.")
     output = output.resolve()

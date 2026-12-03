@@ -1,52 +1,127 @@
-# Ingest and OCR
+# Ingest, NDLOCR, and source review
 
-## Choose the quickest adequate source route
+## Acquire and index
 
-| Source available | First pass |
-| --- | --- |
-| Text or structured document | Extract through its supported interface, preserving section order, breaks, footnotes, and figure locations. Spot-check reading order against the visual source. |
-| Saved images or scans | Inventory and decode existing files. Inspect progress and obtain only missing or unusable units. |
-| Visible reader pages | Test normal text selection or export. If the page is available as an image, try existing capture tools or manual captures. Pilot before committing to a method. |
+Prefer accessible Japanese text or a permitted export. Retain exact edition, logical reading order, requested scope, blanks, figures, and terminal anchor. Use stable IDs rather than treating printed labels as unique identities across editions/layout changes. Follow [capture.md](capture.md) for live reader acquisition. Never replace original images with OCR visualizations or resized inputs.
 
-Use an explicit project directory for writes. Record the edition, layout, and expected end of the work. Keep the URL, filename, printed label, or reader position needed to find a source unit again. Treat those labels as observations. Use stable IDs in the logical reading sequence.
-
-## Capture reliably
-
-- Keep a consistent layout through a run. Prefer a named window or content region. When driving the reader, confirm focus and identity before each navigation action.
-- If automated, use one deterministic loop for verify, save, and advance. Wait for the expected new page and stable rendered content. Check each displayed page region for loading, error, or incomplete rendering. Use the best signals available in the pilot. A timer or a stable image alone can accept a stale or loading frame.
-- Verify each saved image can be reopened. Record every page actually covered by a spread. Verify a single-page gap visually before classifying it as a genuine blank. Preserve foldout artwork as one image when practical. Treat blank pages, illustrations, and failed captures separately.
-- Stop navigation on timeouts, focus changes, repeated frames with unchanged identity, unexpected advances, or layout uncertainty. Reopen the reader if needed and compare the visible page with the last verified capture. Keep the good files. Resume from the first uncovered content.
-- At a pagination change, match the actual text or artwork on both sides. Record where to stop using the first layout and where to start using the second. If there is a gap, capture just enough overlap to prove both joins. Review near-duplicate candidates before excluding them. Repeated headers, words, and artwork can be intentional.
-
-## OCR and source review
-
-- Pilot representative dense text, dialogue, columns or marginalia, and any vertical or right-to-left text. Verify column order, paragraph boundaries, punctuation, annotations, and names. Choose the available extractor or OCR model and crop that actually perform well on the source. A local engine is convenient when it can run a whole batch. Vision can resolve difficult units or short regions.
-- Retain raw captures and raw OCR, with normalized and checked text in separate files. Cache recognized text by source identity or image digest, crop/orientation, model/version, language, and options. If one capture changes, invalidate its affected cached entries. Limit concurrency, set per-unit timeouts, and record failed units for a targeted retry.
-- Use contact sheets to locate art and small crops to review suspect lines. Review names, negation, quantities, speaker changes, page joins, and garbled or low-confidence text. Record unresolved passages at a stable locator. Never infer missing prose from surrounding context.
-- Measure capture or extraction, OCR, and translation/review separately on long runs. Optimize the slowest stage once the pilot establishes quality.
-
-## Existing images and batch OCR
-
-Use the existing project's verified OCR when present. The optional image tools require Python 3.10+ and Pillow. The OCR runner also requires Tesseract and the selected trained models.
+Existing single-page files can be indexed in the supplied order:
 
 ```text
 python -B <skill-dir>/scripts/capture_pages.py import <capture-index.json> --layout scan --first 12 <page12.png> <page13.png>
-python -B <skill-dir>/scripts/ocr_images.py <capture-index.json> <ocr-directory> --lang jpn_vert --psm 5 --jobs 4
 ```
 
-The import command accepts existing single-page images in the supplied order and verifies that each decodes. For spreads, use an index emitted by live capture or map the regions yourself. This example has a right-to-left spread.
+Spreads use the same index with configured normalized crops, in reading order. For example:
 
 ```json
 {
   "schema_version": 1,
-  "layout": "spread-a",
   "pages": [
-    {"id": "p00012", "image": "images/spread.png", "crop": [0.5, 0, 1, 1]},
-    {"id": "p00013", "image": "images/spread.png", "crop": [0, 0, 0.5, 1], "kind": "illustration"}
+    {"id": "p00012", "image": "spread.png", "crop": [0.5, 0, 1, 1]},
+    {"id": "p00013", "image": "spread.png", "crop": [0, 0, 0.5, 1]}
   ]
 }
 ```
 
-Use index-relative file paths where possible. An absolute path can reference an existing original. List units in reading order with unique IDs. Omit `crop` for a full image and use `kind` of `illustration` or `blank` for intentional non-text units. Reconcile repeated page labels across layouts in the source inventory before translation.
+Paths are index-relative or explicit originals. Omit crop for a single page. Deliberately verified non-text pages may have kind `blank` or `illustration`; mixed pages remain text. OCR still processes non-text pages to retain layout/illustration evidence. Do not split every wide image at its midpoint.
 
-Choose the OCR language and segmentation mode for the source. The Japanese example above uses the vertical model. Tesseract can also use combined models such as `eng+fra`. Pass `--tesseract` or `--tessdata-dir` if needed. Try `--only p00012` for a pilot or targeted retry. The runner stores one text file per page and cache key and emits an ordered report for the invocation as `ocr-results.json`. It reuses text when the selected model, options, and effective image region match. Check failed and empty-text results before marking source coverage. Use the report and source images to build reviewed text.
+Keep the source index and original captures outside the managed OCR output directory. Imported images with EXIF rotation require an explicit oriented-input workflow; the helper rejects ambiguous native coordinate mappings rather than guessing.
+
+## Batch OCR
+
+Install Pillow and official NDLOCR-Lite v2.0.0 in an isolated Python 3.11+ environment. Missing default weights are downloaded by the official CLI on first execution; pre-provision its model cache for offline work. Use CPU. GPU optimization is deferred. Tesseract is only the capture subsystem's digit-label utility.
+
+```text
+python -B <skill-dir>/scripts/ocr_images.py <capture-index.json> <ocr-directory> --python <ocr-python>
+python -B <skill-dir>/scripts/ocr_images.py <capture-index.json> <ocr-directory> --only p00012
+python -B <skill-dir>/scripts/inspect_source.py status <ocr-directory>/ocr-results.json
+```
+
+Use the same --python environment when resuming. Defaults are bounded sequential batches of 16 pages and a 600-second batch timeout. Models load once per batch; only uncached/invalid raw results run inference. --enable-tcy is opt-in for a representative pilot. Default detector thresholds and weights come from the installed upstream v2 CLI. Do not expose an engine registry, run dual OCR, or assume a longer recognition model is more accurate.
+
+The runner stages temporary indexed crops and retains their offsets into the EXIF-oriented original. It checks the complete native TXT/JSON/XML triplet, matching dimensions and text, before caching it. Complete page outputs survive partial subprocess failure. Missing/invalid pages remain failed for targeted retry. A zero exit code or nonempty TXT is insufficient.
+
+Raw cache identity includes effective source pixels/crop, installed code and class/character configuration, model identities, and relevant options. Raw files are immutable. Normalization is rebuilt from cached evidence without inference. Illustration extraction and reviewed decisions do not invalidate raw recognition. The ordered report includes all indexed pages even after --only.
+
+## Outputs and conservative normalization
+
+- `raw/<page-and-key>/`: native TXT/JSON/XML plus compact provenance and file hashes.
+- `source/<page>.json`: authoritative current source map with line order/hierarchy, original-pixel boxes, dispositions, passage revisions, ruby regions, illustrations, and reviewed corrections.
+- `source/<page>.txt`: disposable normalized text projection. Use the JSON source map when preparing a translation ledger so revisions and review flags remain enforced.
+- `illustrations/`: lossless original-resolution candidates.
+- `ocr-results.json`: ordered processing/coverage summary. Inspection status reads current maps, including corrections made after this report was written.
+
+The source map contains detailed metadata for scripts. The agent normally reads only numbered Japanese text and concise unresolved-issue/illustration summaries.
+
+Every recognized line is included, excluded with a reason, or flagged for review; mappings cannot silently drop or duplicate lines. Use finite, unique upstream ORDER when available; otherwise retain native XML order and report the limitation. Keep text-block membership. Never globally sort columns by X, rewrite awkward prose, infer missing text, or silently deduplicate repetition.
+
+**V2.0.0 standalone CLI limitation:** its detection-to-XML records omit pred_markdown_style, so emitted PRED_MARKDOWN can be default zero. The internal array path supplies the field. The current runner uses the official directory CLI and does not trust these formatting predictions. It retains physical lines as conservative passages; the existing batch helper can merge/split them. No upstream patch or elaborate paragraph reconstruction is required.
+
+Repeated/overlapping regions, cross-page lines, empty expected text pages, invalid coordinates, and text overlapping non-text layout blocks remain reviewable. Body-text TYPE is not proof of narrative content: upstream's no-line fallback can recognize artwork detections and label them as body text. Captions/embedded text are retained for review, not silently discarded.
+
+Ruby blocks retain candidate associations to nearby body lines and original coordinates. They are not claimed as transcribed. Recover their readings selectively when aliases, special terminology, or literary effects affect interpretation.
+
+## Basic native-output import
+
+```text
+python -B <skill-dir>/scripts/ocr_images.py <capture-index.json> <ocr-directory> --import-dir <native-output-directory>
+```
+
+No NDLOCR installation is needed merely to import complete native triplets. Name outputs by logical page ID for cropped inputs, or the original image stem for full-image inputs. Exact names and matching JSON/XML dimensions are required. Keep using --import-dir when resuming that imported cache. Native outputs do not prove the original configuration or image digest; the map records that limitation.
+
+Full-spread imports filter lines by indexed page coordinates without attempting sophisticated reading-order reconstruction. Crossing regions require review. Spread artwork retains its full detected composition. If metadata is inadequate, rerun just the affected indexed pages. Originals and prior raw outputs remain intact.
+
+## Targeted evidence and persistent review
+
+```text
+python -B <skill-dir>/scripts/inspect_source.py show <source-map.json> --id p00012-l0002
+python -B <skill-dir>/scripts/inspect_source.py show <source-map.json> --text "suspected OCR substring" --context 1
+python -B <skill-dir>/scripts/inspect_source.py show <ledger.json> --block 002
+python -B <skill-dir>/scripts/inspect_source.py show <source-map.json> --full-page
+```
+
+Crops preserve original pixels, include related ruby, and return minimal text plus an evidence sidecar. --id accepts several lines/passages on the same page. Substring lookup can span physical line wraps and returns all matches. Use --full-image for the original spread when composition or page joins need wider context. Line boxes are not character boxes.
+
+After actually viewing the evidence:
+
+```text
+python -B <skill-dir>/scripts/inspect_source.py correct <source-map.json> p00012-l0002 --text "verified Japanese source" --reason "Visual correction" --evidence <crop.png>
+python -B <skill-dir>/scripts/inspect_source.py correct <source-map.json> p00012-l0003 --decision excluded --reason "Verified running header" --evidence <crop.png>
+```
+
+Omit --text to accept an uncertain line unchanged. Evidence must match the capture and contain the line. Corrections retain before/after text, source identity, location, evidence, and reason. Cache reuse preserves them; changed source/OCR requires affected decisions to be revalidated. Stale corrections are surfaced, never blindly reapplied.
+
+An invalid line without usable coordinates can be explicitly excluded using full-page evidence. For a visually confirmed out-of-bounds layout false positive, use `inspect_source.py exclude-block <source-map.json> <reported-block-id> --reason "Verified false detection" --evidence <page-crop.png>`. These are recorded review decisions, not silent normalization omissions.
+
+An empty OCR page is not automatically blank. Inspect its full page, then explicitly classify it when justified:
+
+```text
+python -B <skill-dir>/scripts/inspect_source.py page <source-map.json> --kind blank --reason "Verified empty verso" --evidence <page-crop.png>
+```
+
+Use illustration instead of blank for verified artwork-only content. Resolve any recognized lines before accepting an empty non-text page. Update the project's expected unit kind accordingly.
+
+## Illustration coverage and placement
+
+Use native XML 図版 blocks for candidates; confidence is detection confidence, not boundary correctness. Extract from original-resolution images, validate bounds/decoding, and retain narrative prose on mixed pages. Candidate absence does not prove absence of artwork.
+
+Generate an overview to find missed art while preserving original spreads:
+
+```text
+python -B <skill-dir>/scripts/inspect_source.py contact-sheets <capture-index.json> <overview-directory>
+python -B <skill-dir>/scripts/inspect_source.py show <source-map.json> --full-image
+python -B <skill-dir>/scripts/inspect_source.py figure <source-map.json> <figure-id> --reason "Composition and bounds verified" --evidence <spread-crop.png>
+```
+
+Supply --bbox left top right bottom in original-image pixels to adjust a candidate. Use figure ID new plus --bbox to recover a missed illustration manually. A crop touching a page edge may belong to a spread composition: review the full source, retain the composition, and avoid automatic nearby-box merging. Thumbnails are coverage overviews, not transcription evidence.
+
+Add --reject when reviewing an illustration false positive. Manually recovered candidates persist on cache reuse; changed source pixels require their review again.
+
+Accepted candidates remain distinct from final story placement. Reuse the existing manifest's figure blocks, captions, cover setting, and inline positions. Place each accepted illustration once at its narrative anchor; do not duplicate a spread candidate present in two page maps.
+
+## Review triggers and quality pilot
+
+Ordinary translation consumes normalized Japanese, relevant glossary entries, and adjacent narrative context. Inspect targeted evidence for suspicious wording/names, negation/numbers, structural warnings, unusual gaps, or uncertain joins. Use representative visual spot-checks when establishing a layout and OCR configuration. Avoid full-resolution inspection of every screenshot and repeated investigation of verified corrections.
+
+Keep separate claims for capture scope, OCR processing, normalization line coverage, visual review, and translation coverage. Line accounting proves what happened to recognized text; it cannot prove that the detector saw every source character.
+
+Before claiming a quality improvement, compare representative authorized pages with manually verified ground truth. Measure transcription errors separately from order/layout errors, missing/extra lines, paragraph handling, locator accuracy, artwork recall/boundaries, and inspection effort. Record initialization/batch/cache durations separately. Existing Tesseract results may be a historical baseline; it is not a normal document fallback. Document unavailable checks honestly.

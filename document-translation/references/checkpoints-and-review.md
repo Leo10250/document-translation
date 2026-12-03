@@ -12,10 +12,10 @@ Preserve an existing project's validated contract when resuming it. Confirm its 
 
 ## Prepare and validate numbered prose
 
-Use the optional `scripts/translation_batch.py` helper for a scene or text unit with cached OCR or UTF-8 source files. Supply the files in verified reading order. Resolve file paths from an OCR report relative to that report. Confirm any layout overlaps before preparing the batch. Use `--first-block` and `--last-block` to limit the first and last files at a verified passage boundary.
+Use `scripts/translation_batch.py` for a scene or text unit with normalized source maps or accessible UTF-8 source files. Supply them in verified reading order. Resolve source-map paths from an OCR report relative to that report. The helper also recognizes a normalized TXT projection's adjacent source-map JSON; native OCR TXT/JSON is not translation input. Resolve flagged source lines before preparing them, or select a verified subset using `--first-block` and `--last-block`.
 
 ```text
-python -B <skill-dir>/scripts/translation_batch.py prepare <ledger.json> --unit chapter-1 <first.txt> <second.txt>
+python -B <skill-dir>/scripts/translation_batch.py prepare <ledger.json> --unit chapter-1 <first-source-map.json> <second-source-map.json>
 python -B <skill-dir>/scripts/translation_batch.py commit <ledger.json> <translation.txt> <reviewed-batch.json>
 ```
 
@@ -38,6 +38,12 @@ A second target paragraph.
 
 Preparation preserves the selected source text and locator for each short ID. Page-end hints prompt review of a possible continuation. Commit checks that every selected passage is covered once and in order, then saves one text unit in the existing portable batch format with a coverage record. Identical retries reuse existing output. The agent checks meaning, voice, OCR readings, and actual source scope. Use the existing project validation and checkpoint step to accept the staged batch. Place any in-scope figures and scene breaks using the existing project format.
 
+Prepared passages reference stable source IDs and revision digests. Commit rereads current source revisions and rejects a stale pending ledger. Accepted text blocks keep one `source_refs` entry per source passage; paths are relative to the accepted batch file, including when it lives in a reviewed subdirectory. Accessible text inputs use paragraph-content revisions. Source maps additionally retain original-image evidence. Keep these dependencies with the project when moving it.
+
+A verified source correction retains accepted Chinese text but makes affected block references stale. `validate.py` reports their unit/block IDs under `source_review_required` and exits unsuccessfully; the EPUB builder blocks export, including partial export. Unaffected blocks remain current. Prepare corrected passages in a new ledger, review the existing Chinese against the corrected Japanese, and stage a replacement batch under a new filename before atomically updating the manifest. Do not advance the checkpoint or bypass the revision check by editing digests. Legacy accepted files without source references remain supported, but cannot claim automatic source-revision verification.
+
+For precise evidence lookup, use `inspect_source.py show <ledger.json> --block 002`; see [ingest-and-ocr.md](ingest-and-ocr.md) for correction and illustration review commands.
+
 ## Portable manifest, version 1
 
 Use UTF-8 JSON for these optional helpers. Save paths relative to the manifest directory using forward slashes. All listed batch files represent reviewed, accepted work.
@@ -47,13 +53,13 @@ Use UTF-8 JSON for these optional helpers. Save paths relative to the manifest d
   "schema_version": 1,
   "document": {
     "id": "river-notes",
-    "title": "Notas del río",
-    "source_language": "en",
-    "target_language": "es",
+    "title": "河流笔记",
+    "source_language": "ja",
+    "target_language": "zh-Hans",
     "direction": "ltr",
     "page_progression": "default",
-    "toc_label": "Índice",
-    "partial_label": "Traducción parcial",
+    "toc_label": "目录",
+    "partial_label": "部分译文",
     "inventory_complete": true
   },
   "units": [
@@ -62,10 +68,10 @@ Use UTF-8 JSON for these optional helpers. Save paths relative to the manifest d
     {"id": "u03", "kind": "blank", "locator": "blank verso following the plate"}
   ],
   "figures": [
-    {"id": "river", "unit": "u02", "path": "images/river.png", "alt": "Un río entre colinas"}
+    {"id": "river", "unit": "u02", "path": "images/river.png", "alt": "两山之间的河流"}
   ],
   "batches": [
-    {"id": "batch-01", "section": "chapter-1", "title": "El río", "path": "reviewed/01.json"}
+    {"id": "batch-01", "section": "chapter-1", "title": "河流", "path": "reviewed/01.json"}
   ]
 }
 ```
@@ -78,7 +84,7 @@ The file `reviewed/01.json` would contain:
     {
       "id": "u01",
       "blocks": [
-        {"source": ["The river rose overnight."], "target": ["El río creció durante la noche."]}
+        {"source": ["一晩で川の水位が上がった。"], "target": ["一夜之间，河水涨了起来。"]}
       ]
     },
     {"id": "u02", "blocks": [{"figure": "river"}]},

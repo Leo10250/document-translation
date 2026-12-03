@@ -64,11 +64,38 @@ def box(value):
 
 
 def crop(image, region):
-    width, height = image.size
-    left, top, right, bottom = (round(edge * scale) for edge, scale in zip(region, (width, height) * 2))
+    left, top, right, bottom = pixel_box(image.size, region)
     if left == right or top == bottom:
         raise ValueError("A configured region is too small for this image")
     return image.crop((left, top, right, bottom))
+
+
+def pixel_box(size, region=None):
+    return tuple(round(edge * scale) for edge, scale in zip(region or [0, 0, 1, 1], size * 2))
+
+
+def file_digest(path):
+    with Path(path).open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest() if hasattr(hashlib, "file_digest") else hashlib.sha256(handle.read()).hexdigest()
+
+
+def page_image(page):
+    """Return the indexed crop and its transform in EXIF-oriented source pixels."""
+    from PIL import Image, ImageOps
+
+    with Image.open(page.image) as source:
+        exif_orientation = source.getexif().get(274, 1)
+        original = ImageOps.exif_transpose(source).convert("RGB")
+    bounds = pixel_box(original.size, page.region)
+    image = crop(original, page.region) if page.region else original
+    identity = {
+        "image": str(page.image), "image_sha256": file_digest(page.image),
+        "image_size": list(original.size), "crop_box": list(bounds),
+        "pixel_digest": digest({"size": image.size, "pixels": hashlib.sha256(image.tobytes()).hexdigest()}),
+        "orientation": "exif_transposed",
+        "exif_orientation": exif_orientation,
+    }
+    return image, identity
 
 
 @dataclass(frozen=True)

@@ -2,6 +2,8 @@
 
 Use reviewed source units in their verified order. Preserve chapter and part titles, section breaks, and illustrations at their story anchors. Keep a spread together if it is one composition. Match the target's language and reading direction. Use captions outside images when appropriate. Leave reading text reflowable so the reader can change the font and screen size.
 
+For new projects use Japanese source language and the chosen Chinese writing convention, such as `zh-Hans` or `zh-Hant`, with localized navigation labels. Preserve existing compatible manifests rather than forcing migration. Keep source maps and original captures referenced by new tracked batches: stale or missing source revisions block export until affected translations are reviewed. A partial-export flag does not override stale-source checks.
+
 ## Optional helpers
 
 The scripts use Python 3.10+ and its standard library. Pass the actual manifest path from any working directory.
