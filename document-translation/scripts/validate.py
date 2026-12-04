@@ -346,9 +346,8 @@ def read_project(manifest):
     files.update(figure.path for figures in by_unit.values() for figure in figures.values())
     for section in sections:
         if not section.show_heading:
-            require(len(section.blocks) == 1 and 'figure' in section.blocks[0]
-                    and used_figures[section.blocks[0]['figure']].cover,
-                    'Only a section containing solely the cover figure may omit its synthetic heading')
+            require(len(section.blocks) == 1 and 'figure' in section.blocks[0],
+                    'Only a section containing solely one figure may omit its synthetic heading')
     scope_issues, source_scope = [], 'legacy-unbound'
     if 'source_inventory' in raw:
         from source_inventory import audit
