@@ -8,6 +8,7 @@ import re
 import sys
 
 from source_files import digest, identifier, positive_int, read_json, save_json
+from source_text import reference_issue, rebase_references, relative_path, source_document
 
 
 HEADER = re.compile(r"\[([0-9]+)(?:-([0-9]+))?\]")
@@ -28,20 +29,70 @@ def prepare(files, *, root, unit, first_block=1, last_block=None):
     if not inputs or len(set(inputs)) != len(inputs):
         raise ValueError("Supply distinct source files in reading order")
     passages = []
+    source_cache = {}
     for index, path in enumerate(inputs):
-        blocks = paragraphs(path.read_text(encoding="utf-8-sig"))
+        map_path = path if path.suffix.lower() == ".json" else path.with_suffix(".json")
+        document = None
+        if map_path.exists():
+            candidate = read_json(map_path)
+            if "passages" in candidate and "source" in candidate:
+                document = source_document(map_path)
+            elif path.suffix.lower() == ".json":
+                raise ValueError("Supply normalized source maps, not raw OCR JSON")
+            elif "contents" in candidate and "imginfo" in candidate:
+                raise ValueError("Normalize native OCR before preparing translation; supply its source map")
+        blocks = [p["text"] for p in document["passages"]] if document else paragraphs(path.read_text(encoding="utf-8-sig"))
         start = first_block if index == 0 else 1
         stop = last_block if index == len(inputs) - 1 and last_block is not None else len(blocks)
         if not 1 <= start <= stop <= len(blocks):
             raise ValueError(f"Source block range {start}-{stop} is invalid in {path.name}")
-        location = path.relative_to(root) if path.is_relative_to(root) else path
+        location = Path(relative_path(path, root))
         for number in range(start, stop + 1):
+            if document:
+                source = document["passages"][number - 1]
+                reference = {"file": relative_path(map_path, root), "passage": source["id"], "revision": source["revision"]}
+            else:
+                reference = {"file": location.as_posix(), "block": number, "revision": digest(blocks[number - 1])}
+            issue = reference_issue(reference, root, source_cache)
+            if issue:
+                raise ValueError(f"{path.name} block {number}: {issue}")
             passages.append({
                 "file": location.as_posix(),
                 "block": number,
                 "text": blocks[number - 1],
+                "source_ref": reference,
             })
-    return {"schema_version": 1, "unit": unit, "passages": passages}
+    next_anchor = {'after_file': location.as_posix(), 'after_block': stop, 'requires_next_file': True}
+    if stop < len(blocks):
+        next_anchor = {'file': location.as_posix(), 'block': stop + 1, 'text': blocks[stop]}
+        if document:
+            source = document['passages'][stop]
+            next_anchor['source_ref'] = {'file': relative_path(map_path, root), 'passage': source['id'], 'revision': source['revision']}
+    return {"schema_version": 1, "unit": unit, "passages": passages, 'next_anchor': next_anchor}
+
+
+def boundary_warnings(ledger):
+    pairs = {'「': '」', '『': '』', '（': '）', '【': '】', '《': '》'}
+    stack = []
+    for passage in ledger['passages']:
+        for char in passage['text']:
+            if char in pairs:
+                stack.append(pairs[char])
+            elif stack and char == stack[-1]:
+                stack.pop()
+    warnings = []
+    tail = ledger['passages'][-1]['text']
+    if stack:
+        warnings.append({'code': 'open_quotation', 'detail': 'Selected scope ends inside a quotation/bracket', 'expected': ''.join(stack[::-1])})
+    if tail[-1] not in TERMINAL:
+        warnings.append({'code': 'possible_continuation', 'detail': 'Selected scope may continue past this boundary'})
+    return [{**w, 'tail': tail, 'next_anchor': ledger.get('next_anchor')} for w in warnings]
+
+
+def target_warnings(targets):
+    return [{'code': 'dialogue_single_newline', 'paragraph': index + 1,
+             'detail': 'Consecutive dialogue uses a single newline; HTML collapses it. Use blank lines for separate paragraphs.'}
+            for index, text in enumerate(targets) if re.search(r'[」』”"]\n[ \t]*[「『“"]', text)]
 
 
 def batch_marker(ledger):
@@ -57,6 +108,9 @@ def preview(ledger):
         if (number < len(passages) and passage["file"] != passages[number]["file"]
                 and passage["text"][-1] not in TERMINAL):
             lines.append("(Check whether this continues into the next source file.)")
+    for warning in boundary_warnings(ledger):
+        anchor = {k: v for k, v in (warning['next_anchor'] or {}).items() if k not in ('text', 'source_ref')}
+        lines.extend(['', f"(Review boundary: {warning['detail']}; next anchor: {anchor})"])
     return "\n".join(lines)
 
 
@@ -81,7 +135,7 @@ def response_groups(response, marker):
         yield current, "\n".join(body).strip()
 
 
-def checked_batch(ledger, response):
+def checked_batch(ledger, response, *, root=None):
     if type(ledger.get("schema_version")) is not int or ledger["schema_version"] != 1:
         raise ValueError("Expected a version 1 source ledger")
     unit = identifier(ledger.get("unit"))
@@ -97,6 +151,14 @@ def checked_batch(ledger, response):
     locations = [(passage["file"], passage["block"]) for passage in passages]
     if len(set(locations)) != len(locations):
         raise ValueError("Duplicate source locations in ledger")
+    cache = {}
+    for passage in passages:
+        if "source_ref" in passage:
+            if root is None:
+                raise ValueError("Pass the ledger directory as root to validate current source revisions")
+            issue = reference_issue(passage["source_ref"], root, cache)
+            if issue:
+                raise ValueError(f"Stale pending batch at {passage['file']} block {passage['block']}: {issue}")
     positions = {alias(i): i for i in range(1, len(passages) + 1)}
     marker = batch_marker(ledger)
     expected = 1
@@ -111,19 +173,25 @@ def checked_batch(ledger, response):
         if start > expected:
             raise ValueError(f"Missing or out-of-order source ID {alias(expected)}; found {first}")
         group = {"first": first, "last": last}
+        references = [passage["source_ref"] for passage in passages[start - 1:stop] if "source_ref" in passage]
         if body.startswith("!skip"):
             reason = body.removeprefix("!skip").strip()
             if not body.startswith("!skip ") or not reason or "\n" in body:
                 raise ValueError(f"Give a one-line reason for skipping {first}")
             group["skip"] = reason
+            if references:
+                group["source_refs"] = references
         else:
             target = paragraphs(body)
             if not target:
                 raise ValueError(f"Empty translation for {first}")
-            blocks.append({
+            block = {
                 "source": [passage["text"] for passage in passages[start - 1:stop]],
                 "target": target,
-            })
+            }
+            if references:
+                block["source_refs"] = references
+            blocks.append(block)
         groups.append(group)
         expected = stop + 1
     if expected <= len(passages):
@@ -132,15 +200,32 @@ def checked_batch(ledger, response):
         raise ValueError("The staged text unit must include at least one translated passage")
     return {
         "units": [{"id": unit, "blocks": blocks}],
+        'review_warnings': [{'block': index, **warning} for index, block in enumerate(blocks, 1)
+                            for warning in target_warnings(block['target'])],
         "coverage": {
             "batch": marker.split()[1],
             "locations": [
-                {"id": alias(i), "file": location[0], "block": location[1]}
+                {"id": alias(i), "file": location[0], "block": location[1],
+                 **({"source_ref": passages[i - 1]["source_ref"]} if "source_ref" in passages[i - 1] else {})}
                 for i, location in enumerate(locations, 1)
             ],
             "groups": groups,
         },
     }
+
+
+def rebase_batch(batch, old_root, new_root):
+    for unit in batch["units"]:
+        for block in unit["blocks"]:
+            if "source_refs" in block:
+                block["source_refs"] = rebase_references(block["source_refs"], old_root, new_root)
+    for group in batch["coverage"]["groups"]:
+        if "source_refs" in group:
+            group["source_refs"] = rebase_references(group["source_refs"], old_root, new_root)
+    for location in batch["coverage"]["locations"]:
+        if "source_ref" in location:
+            location["source_ref"] = rebase_references([location["source_ref"]], old_root, new_root)[0]
+    return batch
 
 
 def save_once(path, value):
@@ -179,7 +264,13 @@ def main():
             output = args.output.resolve()
             if output in {ledger_path, args.translation.resolve()}:
                 raise ValueError("The batch output is also an input file")
-            batch = checked_batch(read_json(ledger_path), args.translation.read_text(encoding="utf-8-sig"))
+            ledger = read_json(ledger_path)
+            sources = {(ledger_path.parent / passage["source_ref"]["file"]).resolve()
+                       for passage in ledger["passages"] if "source_ref" in passage}
+            if output in sources:
+                raise ValueError("The batch output is also a source file")
+            batch = checked_batch(ledger, args.translation.read_text(encoding="utf-8-sig"), root=ledger_path.parent)
+            rebase_batch(batch, ledger_path.parent, output.parent)
             save_once(output, batch)
             print(f'Validated coverage for {len(batch["coverage"]["locations"])} source passages.')
     except (OSError, ValueError) as exc:

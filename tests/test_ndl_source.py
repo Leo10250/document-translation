@@ -1,0 +1,616 @@
+"""Behavioral regressions for raw evidence, coverage, inspection and source revisions."""
+
+from copy import deepcopy
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+try:
+    from PIL import Image
+except ImportError as exc:
+    raise unittest.SkipTest("Pillow required for source-stage tests") from exc
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "document-translation" / "scripts"))
+import build_epub
+import inspect_source
+import ocr_images
+from source_files import Page, digest, page_image, read_json, save_json
+from source_text import parse_source, raw_outputs, refresh, save_source, source_document, validate_coverage
+import translation_batch
+import validate
+import source_text
+from ndl_fixtures import native
+
+
+class NDLSourceTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.image = self.root / "spread.png"
+        image = Image.new("RGB", (200, 120), "white")
+        image.paste("blue", (140, 10, 180, 110))
+        image.save(self.image)
+        self.index = self.root / "capture-index.json"
+        save_json(self.index, {"schema_version": 1, "pages": [
+            {"id": "p00012", "image": self.image.name, "crop": [0.5, 0, 1, 1]},
+            {"id": "p00013", "image": self.image.name, "crop": [0, 0, 0.5, 1]},
+        ]})
+        self.output = self.root / "ocr"
+        self.imports = self.root / "native"
+        self.lines = [{"text": "静かな朝だった。", "box": [70, 10, 85, 100], "order": 0},
+                      {"text": "彼は嗚咽をこらえた。", "box": [45, 10, 60, 100], "order": 1}]
+
+    def run_import(self, lines=None, blocks=()):
+        for page in ("p00012", "p00013"):
+            native(self.imports / page, lines=lines if lines is not None else self.lines, blocks=blocks)
+        return ocr_images.batch(self.index, self.output, import_dir=self.imports)
+
+    def map_path(self, page="p00012"):
+        return self.output / "source" / f"{page}.json"
+
+    def project(self):
+        ledger = translation_batch.prepare([self.map_path()], root=self.root, unit="u01")
+        response = translation_batch.batch_marker(ledger) + "\n[001]\n那是个安静的早晨。\n[002]\n他忍住了呜咽。"
+        batch = translation_batch.checked_batch(ledger, response, root=self.root)
+        batch_path = self.root / "reviewed" / "01.json"
+        translation_batch.rebase_batch(batch, self.root, batch_path.parent)
+        save_json(batch_path, batch)
+        manifest = self.root / "manifest.json"
+        save_json(manifest, {"schema_version": 1, "document": {"id": "test", "title": "测试",
+                  "source_language": "ja", "target_language": "zh-Hans", "inventory_complete": True},
+                  "units": [{"id": "u01", "kind": "text", "locator": "p12"}],
+                  "batches": [{"id": "b01", "section": "c01", "title": "第一章", "path": "reviewed/01.json"}]})
+        return ledger, batch_path, manifest
+
+    def test_import_preserves_native_outputs_and_exact_line_coverage(self):
+        rows = self.run_import()
+        self.assertEqual([r["status"] for r in rows], ["imported", "imported"])
+        doc = source_document(self.map_path())
+        self.assertEqual(doc["coverage"], {"recognized": 2, "included": 2, "excluded": 0, "review": 0})
+        self.assertEqual([p["text"] for p in doc["passages"]], [l["text"] for l in self.lines])
+        self.assertEqual(doc["lines"][0]["bbox"], [170, 10, 185, 100])
+        self.assertEqual(doc["provenance"]["configuration"], "unknown")
+        self.assertFalse(rows[0]["visually_verified"])
+        for ext in (".txt", ".json", ".xml"):
+            self.assertEqual((self.map_path().parent / (doc["raw"] + ext)).read_bytes(), Path(f"{self.imports / 'p00012'}{ext}").read_bytes())
+
+    def test_coverage_rejects_duplicate_or_dropped_mapping(self):
+        self.run_import()
+        doc = source_document(self.map_path())
+        for passages in (doc["passages"][:1], doc["passages"] * 2):
+            altered = deepcopy(doc)
+            altered["passages"] = passages
+            with self.assertRaisesRegex(ValueError, "coverage"):
+                validate_coverage(altered)
+
+    def test_native_triplet_missing_mismatched_or_malformed_is_not_complete(self):
+        for variant in ("missing", "text", "xml", "dimensions"):
+            with self.subTest(variant=variant):
+                stem = native(self.imports / "p00012", lines=self.lines)
+                if variant == "missing":
+                    Path(f"{stem}.txt").unlink()
+                elif variant == "text":
+                    Path(f"{stem}.txt").write_text("wrong", encoding="utf-8")
+                elif variant == "xml":
+                    Path(f"{stem}.xml").write_text("<broken>", encoding="utf-8")
+                else:
+                    metadata = read_json(Path(f"{stem}.json"))
+                    metadata["imginfo"]["img_width"] = 123
+                    save_json(Path(f"{stem}.json"), metadata)
+                with self.assertRaises((ValueError, OSError)):
+                    raw_outputs(stem)
+
+    def test_native_order_and_hierarchy_preserved_without_x_sort_or_paragraph_guessing(self):
+        lines = [self.lines[1], self.lines[0]]
+        self.run_import(lines=lines)
+        doc = source_document(self.map_path())
+        self.assertEqual([p["text"] for p in doc["passages"]], [line["text"] for line in self.lines])
+        self.assertEqual(len(doc["passages"]), 2)
+        self.assertTrue(all(line["textblock"] for line in doc["lines"]))
+
+    def test_artwork_fallback_and_caption_are_reviewable_adjacent_prose_survives(self):
+        lines = [self.lines[0], {"text": "あいう??", "box": [5, 10, 40, 100]},
+                 {"text": "絵の説明", "box": [5, 102, 40, 115], "type": "キャプション"}]
+        self.run_import(lines=lines, blocks=[{"type": "図版", "box": [0, 5, 42, 118]}])
+        doc = source_document(self.map_path())
+        self.assertEqual([line["status"] for line in doc["lines"]], ["included", "review", "review"])
+        self.assertEqual(doc["passages"][2]["text"], "絵の説明")
+        with self.assertRaisesRegex(ValueError, "review"):
+            translation_batch.prepare([self.map_path()], root=self.root, unit="u01")
+        # Known prose remains translatable while ambiguous artwork text waits.
+        self.assertEqual(len(translation_batch.prepare([self.map_path()], root=self.root, unit="u01", last_block=1)["passages"]), 1)
+
+    def test_ruby_locations_are_preserved_but_not_claimed_as_transcribed(self):
+        self.run_import(blocks=[{"type": "ルビ", "box": [86, 10, 91, 100]}])
+        doc = source_document(self.map_path())
+        self.assertFalse(doc["ruby"][0]["transcribed"])
+        self.assertIn(doc["lines"][0]["id"], doc["ruby"][0]["related_lines"])
+
+    def test_lookup_spanning_lines_and_original_pixel_crop(self):
+        self.run_import()
+        doc = source_document(self.map_path())
+        crop = inspect_source.evidence(self.map_path(), text="だった。彼は")
+        self.assertEqual(len(crop["text"]), 2)
+        with Image.open(crop["image"]) as image, Image.open(self.image) as original:
+            self.assertEqual(image.tobytes(), original.crop(crop["bbox"]).tobytes())
+        self.assertEqual({p["id"] for p in crop["text"]}, {l["id"] for l in doc["lines"]})
+
+    def test_confirmed_correction_survives_cache_reuse_without_modifying_raw(self):
+        self.run_import()
+        doc = source_document(self.map_path())
+        raw = (self.map_path().parent / (doc["raw"] + ".xml"))
+        before = raw.read_bytes()
+        line_id = doc["lines"][1]["id"]
+        image = Path(inspect_source.evidence(self.map_path(), ids=[line_id])["image"])
+        inspect_source.review_line(self.map_path(), line_id, after="彼女は嗚咽をこらえた。", reason="Verified screenshot", image=image)
+        with patch.object(ocr_images, "run_engine", side_effect=AssertionError("unnecessary inference")):
+            rows = ocr_images.batch(self.index, self.output, import_dir=self.imports)
+        self.assertTrue(all(r["status"] == "cached" for r in rows))
+        self.assertEqual(source_document(self.map_path())["passages"][1]["text"], "彼女は嗚咽をこらえた。")
+        self.assertEqual(raw.read_bytes(), before)
+
+    def test_order_review_replays_with_text_review_and_invalidates_neighbors(self):
+        self.run_import()
+        path = self.map_path()
+        original = source_document(path)
+        ids = [line['id'] for line in original['lines']]
+        image = Path(inspect_source.evidence(path, full_page=True)['image'])
+        inspect_source.review_line(path, ids[0], after='訂正。', reason='Visible text', image=image)
+        before = source_document(path)
+        raw = path.parent / (before['raw'] + '.xml')
+        raw_bytes = raw.read_bytes()
+        inspect_source.review_order(path, ids[::-1], reason='Verified reading sequence', image=image)
+        reordered = source_document(path)
+        self.assertEqual([p['id'] for p in reordered['passages']], ids[::-1])
+        self.assertNotEqual(before['passages'][0]['revision'], reordered['passages'][1]['revision'])
+        self.run_import()
+        replayed = source_document(path)
+        self.assertEqual(replayed['passages'], reordered['passages'])
+        self.assertEqual(replayed['passages'][1]['text'], '訂正。')
+        self.assertEqual(raw.read_bytes(), raw_bytes)
+
+    def test_order_review_rejects_invalid_permutations_and_partial_evidence(self):
+        self.run_import()
+        path = self.map_path()
+        ids = [l['id'] for l in source_document(path)['lines']]
+        image = Path(inspect_source.evidence(path, ids=[ids[0]])['image'])
+        for sequence in (ids[:1], ids * 2, [ids[0], 'missing']):
+            with self.assertRaisesRegex(ValueError, 'permutation'):
+                inspect_source.review_order(path, sequence, reason='Review', image=image)
+        with self.assertRaisesRegex(ValueError, 'contain'):
+            inspect_source.review_order(path, ids[::-1], reason='Review', image=image)
+
+    def test_order_review_stale_for_pixels_raw_lines_and_evidence(self):
+        self.run_import()
+        path = self.map_path()
+        ids = [l['id'] for l in source_document(path)['lines']]
+        image = Path(inspect_source.evidence(path, full_page=True)['image'])
+        inspect_source.review_order(path, ids[::-1], reason='Review', image=image)
+        doc = source_document(path)
+        for mutation in ('pixels', 'raw', 'removed', 'text', 'duplicate'):
+            changed = deepcopy(doc)
+            if mutation == 'pixels': changed['source']['pixel_digest'] = 'changed'
+            elif mutation == 'raw': changed['raw_key'] = 'changed'
+            elif mutation == 'removed': changed['lines'].pop()
+            elif mutation == 'text': changed['lines'][0]['raw_text'] = 'changed'
+            else: changed['order_review']['ids'] = ids * 2
+            self.assertTrue(any(i['code'] == 'stale_order_review' and i['blocking'] for i in refresh(changed)['issues']))
+        image.write_bytes(b'changed')
+        self.assertTrue(any(i['code'] == 'stale_order_evidence' for i in source_document(path)['issues']))
+
+    def test_order_review_survives_project_relocation(self):
+        self.run_import()
+        path = self.map_path()
+        ids = [l['id'] for l in source_document(path)['lines']]
+        image = Path(inspect_source.evidence(path, full_page=True)['image'])
+        inspect_source.review_order(path, ids[::-1], reason='Review', image=image)
+        moved = self.root / 'relocated'
+        moved.mkdir()
+        for name in ('ocr', 'spread.png'):
+            shutil.move(str(self.root/name), str(moved/name))
+        doc = source_document(moved/'ocr/source/p00012.json')
+        self.assertEqual([p['id'] for p in doc['passages']], ids[::-1])
+        self.assertFalse(any(i.get('blocking') for i in doc['issues']))
+
+    def bind_inventory(self, manifest, pages=('p00012', 'p00013')):
+        raw = read_json(manifest)
+        raw['source_inventory'] = {'index': 'capture-index.json', 'complete': True,
+                                   'maps': [f'ocr/source/{p}.json' for p in pages]}
+        save_json(manifest, raw)
+
+    def test_global_inventory_detects_omitted_page_and_incomplete_terminal_scope(self):
+        self.run_import()
+        _, _, manifest = self.project()
+        self.bind_inventory(manifest)
+        project = validate.read_project(manifest)
+        self.assertFalse(project.complete)
+        self.assertEqual(len(project.scope_issues), 2)
+        self.assertTrue(all('p00013' in str(i) for i in project.scope_issues))
+        build_epub.build(manifest, self.root/'partial.epub', allow_partial=True)
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            build_epub.build(manifest, self.root/'full.epub', allow_partial=False)
+        self.bind_inventory(manifest, pages=('p00012',))
+        self.assertTrue(any('map' in str(i) for i in validate.read_project(manifest).scope_issues))
+
+    def test_global_inventory_matches_actual_refs_not_declarations(self):
+        self.run_import()
+        _, batch_path, manifest = self.project()
+        # Bind a legitimate one-page source scope with its own index.
+        index = read_json(self.index)
+        index['pages'] = index['pages'][:1]
+        save_json(self.index, index)
+        self.bind_inventory(manifest, pages=('p00012',))
+        self.assertTrue(validate.read_project(manifest).complete)
+        original = read_json(batch_path)
+        for mutation in ('omission', 'duplicate', 'reorder', 'extra_location', 'source_text'):
+            batch = deepcopy(original)
+            blocks = batch['units'][0]['blocks']
+            if mutation == 'omission': blocks.pop()
+            elif mutation == 'duplicate': blocks.append(deepcopy(blocks[0]))
+            elif mutation == 'reorder': blocks.reverse()
+            elif mutation == 'source_text': blocks[0]['source'][0] = 'Invented source'
+            else: batch['coverage']['locations'].append(deepcopy(batch['coverage']['locations'][0]))
+            save_json(batch_path, batch)
+            project = validate.read_project(manifest)
+            self.assertFalse(project.complete, mutation)
+            self.assertTrue(project.scope_issues, mutation)
+            with self.assertRaisesRegex(ValueError, 'inventory integrity'):
+                build_epub.build(manifest, self.root/'invalid-preview.epub', allow_partial=True)
+        save_json(batch_path, original)
+        raw = read_json(manifest)
+        raw['source_inventory']['complete'] = False
+        save_json(manifest, raw)
+        self.assertFalse(validate.read_project(manifest).complete)
+        raw['source_inventory']['index'] = 'missing-index.json'; save_json(manifest,raw)
+        with self.assertRaisesRegex(ValueError, 'inventory integrity'):
+            build_epub.build(manifest,self.root/'missing-index.epub',allow_partial=True)
+
+    def test_global_inventory_accepts_merges_splits_skips_and_supplements(self):
+        self.run_import()
+        _, batch_path, manifest = self.project()
+        index = read_json(self.index); index['pages'] = index['pages'][:1]; save_json(self.index, index)
+        supplement = self.root/'manual.txt'
+        supplement.write_text('Manual source supplement', encoding='utf-8')
+        ledger = translation_batch.prepare([self.map_path(), supplement], root=batch_path.parent, unit='u01')
+        response = translation_batch.batch_marker(ledger)+'\n[001]\n!skip Reviewed running header\n[002-003]\n第一段。\n\n第二段。'
+        batch = translation_batch.checked_batch(ledger, response, root=batch_path.parent)
+        save_json(batch_path, batch)
+        self.bind_inventory(manifest, pages=('p00012',))
+        raw = read_json(manifest); raw['source_inventory']['supplements'] = ['manual.txt']; save_json(manifest, raw)
+        project = validate.read_project(manifest)
+        self.assertTrue(project.complete, project.scope_issues)
+        self.assertEqual(project.checkpoint()['source_scope'], 'complete')
+
+    def test_legacy_status_does_not_claim_global_source_audit(self):
+        self.run_import()
+        _, _, manifest = self.project()
+        project = validate.read_project(manifest)
+        self.assertTrue(project.complete)
+        self.assertEqual(project.checkpoint()['source_scope'], 'legacy-unbound')
+
+    def test_group_review_is_atomic_and_keeps_individual_evidence(self):
+        self.run_import()
+        path = self.map_path()
+        ids = [l['id'] for l in source_document(path)['lines']]
+        image = Path(inspect_source.evidence(path, full_page=True)['image'])
+        decisions = [{'id': key, 'reason': 'Individually read in shared evidence', 'after': f'確認{i}。'} for i, key in enumerate(ids)]
+        before = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'empty'):
+            inspect_source.review_lines(path, [decisions[0], {**decisions[1], 'after': ''}], image=image)
+        self.assertEqual(path.read_bytes(), before)
+        with patch.object(inspect_source, 'save_source', wraps=inspect_source.save_source) as save:
+            inspect_source.review_lines(path, decisions, image=image)
+        self.assertEqual(save.call_count, 1)
+        doc = source_document(path)
+        self.assertEqual(set(doc['reviews']), set(ids))
+        self.assertTrue(all(r['evidence_sha256'] for r in doc['reviews'].values()))
+        self.run_import()
+        self.assertEqual([p['text'] for p in source_document(path)['passages']], ['確認0。', '確認1。'])
+        for bad in (decisions * 17, [decisions[0], {**decisions[1], 'decision': 'excluded'}]):
+            with self.assertRaises(ValueError): inspect_source.review_lines(path, bad, image=image)
+
+    def test_global_inventory_reconciles_accepted_artwork_and_exact_bytes(self):
+        self.run_import(blocks=[{'type': '図版', 'box': [0,5,40,115]}])
+        path = self.map_path()
+        art = source_document(path)['figures'][0]
+        image = Path(inspect_source.evidence(path, full_page=True)['image'])
+        art = inspect_source.review_figure(path, art['id'], reason='Viewed art', image=image)
+        _, batch_path, manifest = self.project()
+        index = read_json(self.index); index['pages'] = index['pages'][:1]; save_json(self.index, index)
+        self.bind_inventory(manifest, pages=('p00012',))
+        raw = read_json(manifest)
+        raw['figures'] = [{'id':'art', 'unit':'u01', 'path': 'ocr/source/'+art['image'], 'alt':'Illustration',
+                           'source_ref': {'file':'ocr/source/p00012.json', 'figure':art['id']}}]
+        # Manifest paths are normalized project-relative paths.
+        raw['figures'][0]['path'] = (path.parent/art['image']).resolve().relative_to(self.root).as_posix()
+        save_json(manifest, raw)
+        batch = read_json(batch_path); batch['units'][0]['blocks'].append({'figure':'art'}); save_json(batch_path,batch)
+        self.assertTrue(validate.read_project(manifest).complete)
+        accepted_file = path.parent/art['image']
+        original_bytes = accepted_file.read_bytes()
+        Image.new('RGB',(40,110),'red').save(accepted_file)
+        self.assertTrue(any('bytes changed' in i['reason'] for i in validate.read_project(manifest).scope_issues))
+        accepted_file.write_bytes(original_bytes)
+        # A separately named, valid PNG with changed pixels must fail the source-art audit.
+        altered = self.root/'other.png'; Image.new('RGB',(40,110),'red').save(altered)
+        raw['figures'][0]['path'] = 'other.png'; save_json(manifest,raw)
+        self.assertTrue(any('artwork' in i['reason'] for i in validate.read_project(manifest).scope_issues))
+        raw.pop('figures'); save_json(manifest,raw)
+        batch['units'][0]['blocks'].pop(); save_json(batch_path,batch)
+        self.assertTrue(any('artwork missing' in i['reason'] for i in validate.read_project(manifest).scope_issues))
+
+    def test_source_correction_rejects_pending_and_marks_only_affected_accepted_block(self):
+        self.run_import()
+        ledger, batch, manifest = self.project()
+        original_batch = batch.read_bytes()
+        epub = self.root / "book.epub"
+        build_epub.build(manifest, epub, allow_partial=False)
+        original_epub = epub.read_bytes()
+        doc = source_document(self.map_path())
+        first_revision = doc["passages"][0]["revision"]
+        line_id = doc["lines"][1]["id"]
+        image = Path(inspect_source.evidence(self.map_path(), ids=[line_id])["image"])
+        inspect_source.review_line(self.map_path(), line_id, after="彼女は嗚咽をこらえた。", reason="Visual correction", image=image)
+        with self.assertRaisesRegex(ValueError, "Stale pending batch"):
+            translation_batch.checked_batch(ledger, translation_batch.batch_marker(ledger)+"\n[001-002]\n旧稿", root=self.root)
+        project = validate.read_project(manifest)
+        self.assertFalse(project.complete)
+        self.assertEqual([issue["block"] for issue in project.source_issues], [2])
+        self.assertEqual(source_document(self.map_path())["passages"][0]["revision"], first_revision)
+        self.assertEqual(batch.read_bytes(), original_batch)
+        for partial in (True, False):
+            with self.assertRaisesRegex(ValueError, "Source review required"):
+                build_epub.build(manifest, epub, allow_partial=partial)
+        self.assertEqual(epub.read_bytes(), original_epub)
+
+    def test_changed_capture_and_stale_evidence_are_rejected(self):
+        self.run_import()
+        doc = source_document(self.map_path())
+        line_id = doc["lines"][0]["id"]
+        image = Path(inspect_source.evidence(self.map_path(), ids=[line_id])["image"])
+        Image.new("RGB", (200, 120), "red").save(self.image)
+        with self.assertRaisesRegex(ValueError, "Source capture changed"):
+            inspect_source.review_line(self.map_path(), line_id, after="変更", reason="Review", image=image)
+        ocr_images.batch(self.index, self.output, import_dir=self.imports)
+        with self.assertRaisesRegex(ValueError, "Evidence does not match"):
+            inspect_source.review_line(self.map_path(), line_id, after="変更", reason="Review", image=image)
+
+    def test_cache_change_requires_revalidating_stored_correction(self):
+        self.run_import()
+        doc = source_document(self.map_path())
+        line_id = doc["lines"][0]["id"]
+        image = Path(inspect_source.evidence(self.map_path(), ids=[line_id])["image"])
+        inspect_source.review_line(self.map_path(), line_id, after="変更した文。", reason="Review", image=image)
+        changed = deepcopy(self.lines)
+        changed[1]["text"] = "新しい認識結果。"
+        self.run_import(lines=changed)
+        new = source_document(self.map_path())
+        self.assertIn(line_id, new["stale_reviews"])
+        self.assertEqual(new["lines"][0]["status"], "review")
+        self.assertEqual(new["lines"][0]["text"], self.lines[0]["text"])
+
+    def test_full_spread_import_filters_logical_pages_and_flags_crossing_regions(self):
+        # Use original stem rather than pre-cropped page names.
+        native(self.imports / "spread", size=(200, 120), lines=[
+            {"text": "右", "box": [170, 10, 185, 100]},
+            {"text": "境界", "box": [95, 10, 105, 100]},
+            {"text": "左", "box": [45, 10, 60, 100]},
+        ], blocks=[{"type": "図版", "box": [20, 102, 180, 118]}])
+        ocr_images.batch(self.index, self.output, import_dir=self.imports)
+        right, left = source_document(self.map_path()), source_document(self.map_path("p00013"))
+        self.assertEqual([line["status"] for line in right["lines"]], ["included", "review", "excluded"])
+        self.assertEqual([line["status"] for line in left["lines"]], ["excluded", "review", "included"])
+        self.assertEqual(right["figures"][0]["id"], left["figures"][0]["id"])
+        with Image.open(self.map_path().parent / right["figures"][0]["image"]) as art:
+            self.assertEqual(art.size, (160, 16))
+
+    def test_empty_page_needs_explicit_visual_classification(self):
+        self.run_import(lines=[])
+        doc = source_document(self.map_path())
+        self.assertTrue(any(i["blocking"] for i in doc["issues"]))
+        image = Path(inspect_source.evidence(self.map_path(), full_page=True)["image"])
+        inspect_source.review_page(self.map_path(), kind="blank", reason="Verified blank", image=image)
+        self.assertFalse(any(i["blocking"] for i in source_document(self.map_path())["issues"]))
+
+    def test_duplicate_lines_are_flagged_not_silently_deduplicated(self):
+        self.run_import(lines=[self.lines[0], self.lines[0]])
+        doc = source_document(self.map_path())
+        self.assertEqual(doc["coverage"]["review"], 2)
+        self.assertEqual(len(doc["passages"]), 2)
+
+    def test_invalid_illustration_bounds_are_reported_and_not_cropped(self):
+        self.run_import(blocks=[{"type": "図版", "box": [5, 5, 300, 100]}])
+        doc = source_document(self.map_path())
+        self.assertEqual(doc["figures"], [])
+        self.assertTrue(any(i["code"] == "invalid_block" and i["blocking"] for i in doc["issues"]))
+
+    def test_project_and_source_refs_survive_directory_move(self):
+        self.run_import()
+        _, _, manifest = self.project()
+        moved = self.root / "moved"
+        moved.mkdir()
+        for name in ("ocr", "reviewed", "spread.png", "manifest.json"):
+            shutil.move(str(self.root / name), str(moved / name))
+        self.assertTrue(validate.read_project(moved / manifest.name).complete)
+
+    def test_numeric_capture_import_is_independent_of_document_engine(self):
+        scripts = Path(ocr_images.__file__).parent
+        code = "import sys; sys.modules['ocr_images']=None; sys.path.insert(0,sys.argv[1]); import capture_pages; print('ok')"
+        result = subprocess.run([sys.executable, "-B", "-c", code, str(scripts)], capture_output=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_normalized_projection_keeps_revision_checks_and_raw_text_is_rejected(self):
+        self.run_import()
+        ledger = translation_batch.prepare([self.map_path().with_suffix(".txt")], root=self.root, unit="u01")
+        self.assertIn("passage", ledger["passages"][0]["source_ref"])
+        with self.assertRaisesRegex(ValueError, "Normalize native OCR"):
+            translation_batch.prepare([self.imports / "p00012.txt"], root=self.root, unit="u01")
+
+    def test_invalid_detections_can_be_explicitly_excluded_with_page_evidence(self):
+        self.run_import(lines=[self.lines[0], {"text": "?", "box": [120, 5, 130, 90]}],
+                        blocks=[{"type": "図版", "box": [5, 5, 300, 100]}])
+        doc = source_document(self.map_path())
+        image = Path(inspect_source.evidence(self.map_path(), full_page=True)["image"])
+        inspect_source.review_line(self.map_path(), doc["lines"][1]["id"], decision="excluded", reason="Outside source pixels", image=image)
+        inspect_source.exclude_block(self.map_path(), "b0001", reason="Out-of-bounds false detection", image=image)
+        new = source_document(self.map_path())
+        self.assertEqual(new["coverage"], {"recognized": 2, "included": 1, "excluded": 1, "review": 0})
+        self.assertFalse(any(issue["blocking"] for issue in new["issues"]))
+        self.assertEqual(len(translation_batch.prepare([self.map_path()], root=self.root, unit="u01")["passages"]), 1)
+        ocr_images.batch(self.index, self.output, import_dir=self.imports)
+        self.assertFalse(any(issue["blocking"] for issue in source_document(self.map_path())["issues"]))
+
+    def test_original_resolution_illustrations_can_be_repaired_reviewed_and_rejected(self):
+        self.run_import(blocks=[{"type": "図版", "box": [0, 5, 40, 115]}])
+        doc = source_document(self.map_path())
+        figure = doc["figures"][0]
+        art = self.map_path().parent / figure["image"]
+        expected = art.read_bytes()
+        art.write_bytes(b"broken")
+        ocr_images.batch(self.index, self.output, import_dir=self.imports)
+        self.assertEqual(art.read_bytes(), expected)
+        image = Path(inspect_source.evidence(self.map_path(), full_page=True)["image"])
+        result = inspect_source.review_figure(self.map_path(), figure["id"], reason="False positive", image=image, reject=True)
+        self.assertEqual(result["status"], "rejected")
+        ocr_images.batch(self.index, self.output, import_dir=self.imports)
+        self.assertEqual(source_document(self.map_path())["figures"][0]["status"], "rejected")
+
+    def test_missed_spread_art_can_be_recovered_and_persists(self):
+        self.run_import()
+        image = Path(inspect_source.evidence(self.map_path(), full_image=True)["image"])
+        figure = inspect_source.review_figure(self.map_path(), "new", bounds=[20, 102, 180, 118], reason="Missed spread composition", image=image)
+        self.assertTrue(figure["manual"])
+        with Image.open(self.map_path().parent / figure["image"]) as art:
+            self.assertEqual(art.size, (160, 16))
+        ocr_images.batch(self.index, self.output, import_dir=self.imports)
+        self.assertEqual(source_document(self.map_path())["figures"][0]["id"], figure["id"])
+
+    def test_contact_sheet_preserves_original_spread_overview_and_source_bytes(self):
+        original = self.image.read_bytes()
+        result = inspect_source.contact_sheets(self.index, self.root / "overview")
+        self.assertEqual((result["source_images"], result["logical_pages"]), (1, 2))
+        with Image.open(result["sheets"][0]) as sheet:
+            sheet.load()
+            self.assertGreater(sheet.width, 0)
+        self.assertEqual(self.image.read_bytes(), original)
+
+    def test_manual_illustration_revalidation_persists_after_source_change(self):
+        self.run_import()
+        evidence = Path(inspect_source.evidence(self.map_path(), full_image=True)["image"])
+        figure = inspect_source.review_figure(self.map_path(), "new", bounds=[20, 102, 180, 118], reason="Recovered art", image=evidence)
+        Image.new("RGB", (200, 120), "red").save(self.image)
+        ocr_images.batch(self.index, self.output, import_dir=self.imports)
+        self.assertEqual(source_document(self.map_path())["figures"][0]["status"], "review_required")
+        evidence = Path(inspect_source.evidence(self.map_path(), full_image=True)["image"])
+        inspect_source.review_figure(self.map_path(), figure["id"], reason="Revalidated new capture", image=evidence)
+        ocr_images.batch(self.index, self.output, import_dir=self.imports)
+        self.assertEqual(source_document(self.map_path())["figures"][0]["status"], "accepted")
+
+    def test_ambiguous_original_stem_import_is_rejected(self):
+        second = self.root / "other" / "spread.png"
+        second.parent.mkdir()
+        shutil.copyfile(self.image, second)
+        save_json(self.index, {"schema_version": 1, "pages": [
+            {"id": "one", "image": str(self.image)}, {"id": "two", "image": str(second)}]})
+        native(self.imports / "spread", size=(200, 120))
+        rows = ocr_images.batch(self.index, self.output, import_dir=self.imports)
+        self.assertTrue(all(row["status"] == "failed" and "Ambiguous" in row["detail"] for row in rows))
+
+    def test_normalization_change_reuses_raw_cache(self):
+        self.run_import()
+        before = source_document(self.map_path())["raw"]
+        with patch.object(source_text, "NORMALIZATION_VERSION", 2), patch.object(ocr_images, "run_engine", side_effect=AssertionError("inference")):
+            rows = ocr_images.batch(self.index, self.output, import_dir=self.imports)
+        self.assertTrue(all(row["status"] == "cached" for row in rows))
+        doc = source_document(self.map_path())
+        self.assertEqual(doc["normalization_version"], 2)
+        self.assertEqual(doc["raw"], before)
+
+    def test_damaged_raw_cache_is_not_accepted_or_overwritten(self):
+        self.run_import()
+        doc = source_document(self.map_path())
+        old = self.map_path().parent / (doc["raw"] + ".xml")
+        old.write_bytes(b"damaged raw")
+        rows = ocr_images.batch(self.index, self.output, import_dir=self.imports)
+        self.assertEqual([row["status"] for row in rows], ["imported", "cached"])
+        self.assertEqual(old.read_bytes(), b"damaged raw")
+        self.assertNotEqual(source_document(self.map_path())["raw"], doc["raw"])
+
+    def test_directory_batch_loads_engine_once_for_both_uncached_pages(self):
+        def engine(_python, inputs, results, **_kwargs):
+            for file in inputs.glob("*.png"):
+                native(results / file.stem, lines=self.lines)
+            return {"returncode": 0, "detail": ""}
+        with patch.object(ocr_images, "runtime_fingerprint", return_value={"version": "2.0.0"}), patch.object(ocr_images, "run_engine", side_effect=engine) as runner:
+            rows = ocr_images.batch(self.index, self.output, batch_size=2)
+        self.assertEqual(runner.call_count, 1)
+        self.assertEqual([row["status"] for row in rows], ["recognized", "recognized"])
+
+    def test_targeted_import_cli_succeeds_and_keeps_full_inventory_report(self):
+        native(self.imports / "p00012", lines=self.lines)
+        script = Path(ocr_images.__file__)
+        result = subprocess.run([sys.executable, "-B", str(script), str(self.index), str(self.output),
+                                 "--import-dir", str(self.imports), "--only", "p00012"], capture_output=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace"))
+        report = read_json(self.output / "ocr-results.json")
+        self.assertEqual([r["status"] for r in report["pages"]], ["imported", "pending"])
+        self.assertEqual(report["coverage"]["processed"], 1)
+
+    def test_changed_reading_order_invalidates_accepted_source_order(self):
+        self.run_import()
+        _, _, manifest = self.project()
+        changed = deepcopy(self.lines)
+        changed[0]["order"], changed[1]["order"] = 1, 0
+        self.run_import(lines=changed)
+        self.assertTrue(validate.read_project(manifest).source_issues)
+
+    def test_horizontal_ruby_association_is_preserved(self):
+        self.run_import(lines=[{"text": "魔法の名前", "box": [10, 40, 90, 55]}],
+                        blocks=[{"type": "ルビ", "box": [10, 30, 90, 38]}])
+        doc = source_document(self.map_path())
+        self.assertEqual(doc["ruby"][0]["related_lines"], [doc["lines"][0]["id"]])
+
+    def test_cli_walkthrough_import_translation_export_then_source_correction(self):
+        scripts = Path(ocr_images.__file__).parent
+        def cli(script, *arguments, success=True):
+            result = subprocess.run([sys.executable, "-B", str(scripts / script), *map(str, arguments)], capture_output=True, check=False)
+            self.assertEqual(result.returncode == 0, success, result.stderr.decode("utf-8", errors="replace"))
+            return result.stdout.decode("utf-8")
+        for page in ("p00012", "p00013"):
+            native(self.imports / page, lines=self.lines)
+        cli("ocr_images.py", self.index, self.output, "--import-dir", self.imports)
+        inspection = json.loads(cli("inspect_source.py", "show", self.map_path(), "--text", "彼は嗚咽"))
+        ledger = self.root / "ledger.json"
+        marker = cli("translation_batch.py", "prepare", ledger, "--unit", "u01", self.map_path()).splitlines()[0]
+        draft = self.root / "draft.txt"
+        draft.write_text(marker+"\n[001]\n那是个安静的早晨。\n[002]\n他忍住了呜咽。", encoding="utf-8")
+        batch = self.root / "reviewed" / "01.json"
+        cli("translation_batch.py", "commit", ledger, draft, batch)
+        manifest = self.root / "manifest.json"
+        save_json(manifest, {"schema_version": 1, "document": {"id": "cli-test", "title": "测试",
+                  "source_language": "ja", "target_language": "zh-Hans", "inventory_complete": True},
+                  "units": [{"id": "u01", "kind": "text", "locator": "p12"}],
+                  "batches": [{"id": "b01", "section": "c01", "title": "第一章", "path": "reviewed/01.json"}]})
+        epub = self.root / "book.epub"
+        cli("build_epub.py", manifest, epub)
+        cli("validate.py", manifest, "--epub", epub, "--require-complete")
+        accepted, exported = batch.read_bytes(), epub.read_bytes()
+        cli("inspect_source.py", "show", ledger, "--block", "002")
+        cli("inspect_source.py", "correct", self.map_path(), "p00012-l0002", "--text", "彼女は嗚咽をこらえた。",
+            "--reason", "Verified synthetic source correction", "--evidence", inspection["image"])
+        result = json.loads(cli("validate.py", manifest, success=False))
+        self.assertEqual(result["source_review_required"][0]["block"], 2)
+        cli("build_epub.py", manifest, epub, "--allow-partial", success=False)
+        cli("translation_batch.py", "commit", ledger, draft, self.root / "stale.json", success=False)
+        self.assertEqual(batch.read_bytes(), accepted)
+        self.assertEqual(epub.read_bytes(), exported)
+
+
+if __name__ == "__main__":
+    unittest.main()

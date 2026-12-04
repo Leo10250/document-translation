@@ -1,0 +1,369 @@
+"""Retrieve original-resolution evidence and persist visually reviewed source decisions."""
+
+from __future__ import annotations
+
+import argparse
+from io import BytesIO
+import json
+import math
+from pathlib import Path
+import sys
+
+from PIL import Image, ImageOps
+
+from source_files import digest, file_digest, indexed_pages, positive_int, read_json, save_atomic, save_json
+from source_text import contains, order_identity, reference_issue, refresh, relative_path, save_source, source_document
+
+
+def checked_source(path):
+    document = source_document(path)
+    if file_digest(document["source"]["image"]) != document["source"]["image_sha256"]:
+        raise ValueError("Source capture changed; rerun source processing before reviewing")
+    return document
+
+
+def matching_lines(document, ids=None, text=None):
+    lines = document["lines"]
+    selected = set(ids or [])
+    for passage in document["passages"]:
+        if passage["id"] in selected:
+            selected.update(passage["lines"])
+    if text:
+        # Find all occurrences, including phrases crossing physical OCR line wraps.
+        joined, spans = "", []
+        for line in lines:
+            if line["status"] == "excluded":
+                continue
+            start = len(joined)
+            joined += line["text"]
+            spans.append((start, len(joined), line["id"]))
+        offset = joined.find(text)
+        while offset >= 0:
+            selected.update(key for start, end, key in spans if start < offset + len(text) and end > offset)
+            offset = joined.find(text, offset + 1)
+    unknown = selected.difference(line["id"] for line in lines)
+    if unknown:
+        raise ValueError(f"Unknown source IDs: {sorted(unknown)}")
+    matches = [line for line in lines if line["id"] in selected]
+    if not matches:
+        raise ValueError("No matching source lines; use a page view or exact recognized substring")
+    return matches
+
+
+def evidence(path, *, ids=None, text=None, output=None, context=0, full_page=False, full_image=False):
+    document = checked_source(path)
+    source = document["source"]
+    lines = [] if full_page or full_image else matching_lines(document, ids, text)
+    if context and lines:
+        all_lines = [line for line in document["lines"] if line["status"] != "excluded"]
+        positions = [i for i, line in enumerate(all_lines) if line in lines]
+        lines = all_lines[max(0, min(positions) - context):max(positions) + context + 1]
+    boxes = [line["bbox"] for line in lines if line["bbox"]]
+    boxes.extend(ruby["bbox"] for ruby in document["ruby"] if any(line["id"] in ruby["related_lines"] for line in lines))
+    if full_image:
+        bounds = [0, 0, *source["image_size"]]
+    elif full_page:
+        bounds = source["crop_box"]
+    elif boxes:
+        bounds = [min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)]
+        bounds = [max(0, math.floor(bounds[0]) - 12), max(0, math.floor(bounds[1]) - 12),
+                  min(source["image_size"][0], math.ceil(bounds[2]) + 12), min(source["image_size"][1], math.ceil(bounds[3]) + 12)]
+    else:
+        raise ValueError("No usable line coordinates; request --full-page")
+    covered = [line["id"] for line in document["lines"] if line["bbox"] and contains(bounds, line["bbox"])]
+    directory = output or path.parent / "evidence"
+    filename = f"{document['page_id']}-{digest({'source': source['image_sha256'], 'bounds': bounds})[:16]}.png"
+    destination = directory / filename
+    if destination.resolve() == Path(source["image"]).resolve():
+        raise ValueError("Evidence output would overwrite the original capture")
+    with Image.open(source["image"]) as image:
+        original = ImageOps.exif_transpose(image).convert("RGB")
+    buffer = BytesIO()
+    original.crop(tuple(bounds)).save(buffer, format="PNG")
+    save_atomic(destination, buffer.getvalue())
+    record = {"page_id": document["page_id"], "image": str(destination.resolve()),
+              "source_sha256": source["image_sha256"], "pixel_digest": source["pixel_digest"],
+              "bbox": bounds, "lines": covered, "evidence_sha256": file_digest(destination),
+              "text": [{"id": line["id"], "text": line["text"]} for line in lines]}
+    save_json(destination.with_suffix(".json"), record)
+    return record
+
+
+def check_evidence(document, image, line_id=None, bounds=None):
+    record = read_json(image.with_suffix(".json"))
+    if (record["source_sha256"] != document["source"]["image_sha256"]
+            or record["pixel_digest"] != document["source"]["pixel_digest"]
+            or record["evidence_sha256"] != file_digest(image)):
+        raise ValueError("Evidence does not match this source capture")
+    if line_id and line_id not in record["lines"]:
+        raise ValueError("Evidence does not contain the requested source line")
+    if bounds and not contains(record["bbox"], bounds):
+        raise ValueError("Evidence does not contain the requested region")
+    return record
+
+
+def review_line(path, line_id, *, after=None, decision="included", reason, image):
+    return review_lines(path, [{'id': line_id, 'after': after, 'decision': decision, 'reason': reason}], image=image)
+
+
+def review_lines(path, decisions, *, image):
+    """One atomic save for a bounded, homogeneous set of individually viewed lines."""
+    if not isinstance(decisions, list) or not 1 <= len(decisions) <= 32:
+        raise ValueError('Supply 1–32 explicit line decisions')
+    ids = [d['id'] for d in decisions]
+    if len(set(ids)) != len(ids) or len({d.get('decision', 'included') for d in decisions}) != 1:
+        raise ValueError('Use unique IDs and homogeneous dispositions; review mixed cases separately')
+    document = checked_source(path)
+    for decision in decisions:
+        store_line_review(document, decision['id'], after=decision.get('after'),
+                          decision=decision.get('decision', 'included'), reason=decision['reason'], image=image, root=path.parent)
+    updated = refresh(document)
+    save_source(path, updated)
+    return updated
+
+
+def store_line_review(document, line_id, *, after, decision, reason, image, root):
+    if not reason.strip() or decision not in ("included", "excluded"):
+        raise ValueError("A reviewed disposition and reason are required")
+    line = next((line for line in document["lines"] if line["id"] == line_id), None)
+    if not line:
+        raise ValueError("Unknown source line")
+    if decision == "excluded" and not line["bbox"]:
+        check_evidence(document, image, bounds=document["source"]["crop_box"])
+    else:
+        check_evidence(document, image, line_id)
+    if decision == "included" and (not line["bbox"] or not contains(document["source"]["crop_box"], line["bbox"])):
+        raise ValueError("Cannot include a line outside this logical page; resolve source indexing first")
+    after = line["text"] if after is None else after
+    if decision == "included" and not after.strip():
+        raise ValueError("Included source text cannot be empty; explicitly exclude an artifact")
+    document["reviews"][line_id] = {
+        "pixel_digest": document["source"]["pixel_digest"], "raw_key": document["raw_key"],
+        "before": line["raw_text"], "after": after, "bbox": line["bbox"],
+        "decision": decision, "reason": reason, "evidence": relative_path(image, root),
+        "evidence_sha256": file_digest(image),
+    }
+
+
+def review_page(path, *, kind, reason, image):
+    document = checked_source(path)
+    if kind not in ("blank", "illustration") or not reason.strip():
+        raise ValueError("Use an explicit blank/illustration classification and review reason")
+    if document["passages"]:
+        raise ValueError("Resolve recognized lines before accepting an empty non-text page")
+    check_evidence(document, image, bounds=document["source"]["crop_box"])
+    document["page_review"] = {"kind": kind, "reason": reason, "evidence": relative_path(image, path.parent),
+                               "pixel_digest": document["source"]["pixel_digest"], "raw_key": document["raw_key"]}
+    updated = refresh(document)
+    save_source(path, updated)
+    return {"page": document["page_id"], "kind": updated["kind"], "issues": updated["issues"]}
+
+
+def review_order(path, ids, *, reason, image):
+    document = checked_source(path)
+    existing = [line['id'] for line in document['lines']]
+    if len(ids) != len(existing) or len(set(ids)) != len(ids) or set(ids) != set(existing):
+        raise ValueError('Order must be a unique permutation of every raw line ID, including excluded lines')
+    if not reason.strip():
+        raise ValueError('A visual reading-order review reason is required')
+    check_evidence(document, image, bounds=document['source']['crop_box'])
+    document['order_review'] = {
+        'ids': list(ids), 'raw_identity': order_identity(document),
+        'pixel_digest': document['source']['pixel_digest'], 'raw_key': document['raw_key'],
+        'reason': reason, 'evidence': relative_path(image, path.parent), 'evidence_sha256': file_digest(image),
+    }
+    updated = refresh(document)
+    save_source(path, updated)
+    return updated
+
+
+def review_figure(path, figure_id, *, bounds=None, reason, image, reject=False):
+    from ocr_images import extract_figures
+
+    document = checked_source(path)
+    figure = next((figure for figure in document["figures"] if figure["id"] == figure_id), None)
+    if figure_id == "new" and bounds:
+        figure = {"id": "fig-" + digest({"image": document["source"]["image_sha256"], "bbox": bounds})[:16],
+                  "type": "図版", "bbox": bounds, "confidence": None, "status": "candidate",
+                  "manual": True, "pixel_digest": document["source"]["pixel_digest"], "composition_review": True}
+        if any(existing["id"] == figure["id"] for existing in document["figures"]):
+            raise ValueError("This illustration already exists; review its existing ID")
+        document["figures"].append(figure)
+    if not figure or not reason.strip():
+        raise ValueError("A known illustration and review reason are required")
+    bounds = bounds or figure["bbox"]
+    if not all(math.isfinite(value) for value in bounds):
+        raise ValueError("Nonfinite illustration coordinates")
+    check_evidence(document, image, bounds=bounds)
+    figure.update(accepted_bbox=bounds, status="rejected" if reject else "accepted", review_note=reason)
+    if figure.get("manual"):
+        figure["pixel_digest"] = document["source"]["pixel_digest"]
+    extract_figures(document, path.parent.parent, document)
+    save_source(path, document)
+    return figure
+
+
+def exclude_block(path, block_id, *, reason, image):
+    document = checked_source(path)
+    if not reason.strip() or not any(issue.get("block") == block_id and issue["code"] == "invalid_block" for issue in document["base_issues"]):
+        raise ValueError("Select a reported invalid block and give a visual review reason")
+    check_evidence(document, image, bounds=document["source"]["crop_box"])
+    document.setdefault("block_reviews", {})[block_id] = {
+        "pixel_digest": document["source"]["pixel_digest"], "raw_key": document["raw_key"],
+        "reason": reason, "evidence": relative_path(image, path.parent), "decision": "excluded",
+    }
+    updated = refresh(document)
+    save_source(path, updated)
+    return {"block": block_id, "issues": updated["issues"]}
+
+
+def contact_sheets(index_path, output, *, columns=4):
+    """Artwork coverage overview, preserving original spread compositions."""
+    from PIL import ImageDraw
+
+    if not 1 <= columns <= 8:
+        raise ValueError("Use 1–8 contact-sheet columns")
+    pages = indexed_pages(index_path, read_json(index_path))
+    grouped = {}
+    for page in pages:
+        grouped.setdefault(page.image, []).append(page.id)
+    items, results = list(grouped.items()), []
+    width, height = 320, 240
+    for start in range(0, len(items), 24):
+        selection = items[start:start + 24]
+        sheet = Image.new("RGB", (width * columns, height * math.ceil(len(selection) / columns)), "white")
+        draw = ImageDraw.Draw(sheet)
+        for index, (path, ids) in enumerate(selection):
+            with Image.open(path) as image:
+                thumbnail = ImageOps.exif_transpose(image).convert("RGB")
+            thumbnail.thumbnail((width - 8, height - 32))
+            x, y = (index % columns) * width, (index // columns) * height
+            sheet.paste(thumbnail, (x + (width - thumbnail.width) // 2, y + 24))
+            draw.text((x + 4, y + 4), ", ".join(ids), fill="black")
+        file = output / f"contact-{start // 24 + 1:03}.png"
+        if file.resolve() in grouped:
+            raise ValueError("Contact sheet would overwrite an original capture")
+        buffer = BytesIO()
+        sheet.save(buffer, format="PNG")
+        save_atomic(file, buffer.getvalue())
+        results.append(str(file.resolve()))
+    return {"sheets": results, "source_images": len(items), "logical_pages": len(pages)}
+
+
+def status(path):
+    value = read_json(path)
+    paths = [path] if "passages" in value else [(path.parent / row["source"]).resolve() for row in value.get("pages", []) if row.get("source")]
+    pages = []
+    for source in paths:
+        try:
+            doc = checked_source(source)
+            pages.append({"id": doc["page_id"], "coverage": doc["coverage"],
+                          "review": [{"id": line["id"], "reason": line["reason"]} for line in doc["lines"] if line["status"] == "review"],
+                          "issues": doc["issues"], "stale_reviews": doc["stale_reviews"],
+                          "figures": [{key: f[key] for key in ("id", "image", "status", "composition_review")} for f in doc["figures"]]})
+        except (OSError, ValueError) as exc:
+            pages.append({"source": str(source), "error": str(exc)})
+    return {"pages": pages, "processing_failures": [row for row in value.get("pages", []) if row.get("status") in ("failed", "pending", "stale")]}
+
+
+def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    show = commands.add_parser("show")
+    show.add_argument("source", type=Path, help="Source map, or ledger when using --block")
+    show.add_argument("--id", nargs="+")
+    show.add_argument("--text")
+    show.add_argument("--block", help="Numbered batch alias; resolves its source-map references")
+    show.add_argument("--full-page", action="store_true")
+    show.add_argument("--full-image", action="store_true")
+    show.add_argument("--context", type=int, default=0)
+    show.add_argument("--output", type=Path)
+    check = commands.add_parser("status")
+    check.add_argument("source", type=Path)
+    contacts = commands.add_parser("contact-sheets", help="Overview for missed artwork; not transcription evidence")
+    contacts.add_argument("source", type=Path, help="Capture index")
+    contacts.add_argument("output", type=Path)
+    contacts.add_argument("--columns", type=positive_int, default=4)
+    correct = commands.add_parser("correct")
+    correct.add_argument("source", type=Path)
+    correct.add_argument("id")
+    correct.add_argument("--text")
+    correct.add_argument("--decision", choices=("included", "excluded"), default="included")
+    correct.add_argument("--reason", required=True)
+    correct.add_argument("--evidence", type=Path, required=True)
+    figure = commands.add_parser("figure")
+    figure.add_argument("source", type=Path)
+    figure.add_argument("id")
+    figure.add_argument("--bbox", type=float, nargs=4, help="Original-image pixel bounds: left top right bottom")
+    figure.add_argument("--reason", required=True)
+    figure.add_argument("--evidence", type=Path, required=True)
+    figure.add_argument("--reject", action="store_true", help="Mark a reviewed false-positive candidate")
+    block = commands.add_parser("exclude-block", help="Record visual rejection of an invalid layout detection")
+    block.add_argument("source", type=Path)
+    block.add_argument("id")
+    block.add_argument("--reason", required=True)
+    block.add_argument("--evidence", type=Path, required=True)
+    page = commands.add_parser("page", help="Accept a visually verified empty blank/artwork page")
+    page.add_argument("source", type=Path)
+    page.add_argument("--kind", choices=("blank", "illustration"), required=True)
+    page.add_argument("--reason", required=True)
+    page.add_argument("--evidence", type=Path, required=True)
+    order = commands.add_parser('order', help='Persist an original-image-verified full reading sequence')
+    order.add_argument('source', type=Path)
+    order.add_argument('ids', nargs='+')
+    order.add_argument('--reason', required=True)
+    order.add_argument('--evidence', type=Path, required=True)
+    group = commands.add_parser('review-lines', help='Atomic explicit decisions for 1–32 viewed lines')
+    group.add_argument('source', type=Path)
+    group.add_argument('decisions', type=Path, help='JSON object with a decisions array: id, reason, optional after/decision')
+    group.add_argument('--evidence', type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        source = args.source.resolve()
+        if args.command == "show":
+            if args.context < 0:
+                raise ValueError("Context must be nonnegative")
+            ids = args.id
+            if args.block:
+                ledger = read_json(source)
+                if int(args.block) < 1:
+                    raise ValueError("Batch aliases start at 001")
+                passage = ledger["passages"][int(args.block) - 1]
+                reference = passage["source_ref"]
+                if "passage" not in reference:
+                    raise ValueError("This legacy text batch has no image source map")
+                issue = reference_issue(reference, source.parent)
+                if issue and "requires visual review" not in issue:
+                    raise ValueError(f"Batch source changed: {issue}; inspect the current map directly")
+                ids = [reference["passage"]]
+                source = (source.parent / reference["file"]).resolve()
+            result = evidence(source, ids=ids, text=args.text, output=args.output, context=args.context,
+                              full_page=args.full_page, full_image=args.full_image)
+        elif args.command == "correct":
+            doc = review_line(source, args.id, after=args.text, decision=args.decision, reason=args.reason, image=args.evidence.resolve())
+            result = {"page": doc["page_id"], "coverage": doc["coverage"], "reviewed": args.id}
+        elif args.command == "figure":
+            result = review_figure(source, args.id, bounds=args.bbox, reason=args.reason, image=args.evidence.resolve(), reject=args.reject)
+        elif args.command == "exclude-block":
+            result = exclude_block(source, args.id, reason=args.reason, image=args.evidence.resolve())
+        elif args.command == "page":
+            result = review_page(source, kind=args.kind, reason=args.reason, image=args.evidence.resolve())
+        elif args.command == 'order':
+            doc = review_order(source, args.ids, reason=args.reason, image=args.evidence.resolve())
+            result = {'page': doc['page_id'], 'order': [p['id'] for p in doc['passages']]}
+        elif args.command == 'review-lines':
+            doc = review_lines(source, read_json(args.decisions)['decisions'], image=args.evidence.resolve())
+            result = {'page': doc['page_id'], 'coverage': doc['coverage']}
+        elif args.command == "contact-sheets":
+            result = contact_sheets(source, args.output, columns=args.columns)
+        else:
+            result = status(source)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+        parser.exit(1, f"Source inspection failed: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()

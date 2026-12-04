@@ -1,28 +1,28 @@
 # Document Translation
 
-`document-translation` is a portable [Agent Skill](https://agentskills.io/specification) for translating and resuming books, long documents, scans, or screenshot collections. It preserves section order, terminology, and illustrations, and can build a reflowable EPUB from accepted batches.
+A portable [Agent Skill](https://agentskills.io/specification) for Japanese-to-Chinese books, light novels, and supported document layouts. It captures or imports source pages, runs NDLOCR-Lite v2, prepares traceable Japanese passages, and builds a reflowable EPUB from reviewed Chinese translations.
 
-## Use the skill
+Import the [document-translation](document-translation/) directory using your agent's installation method, or ask it to read [SKILL.md](document-translation/SKILL.md). Provide the source/project directory, requested scope, Simplified or Traditional Chinese convention, and deliverable. Individual capture, OCR, translation, review, and export requests are supported.
 
-Import the [document-translation](document-translation/) directory using your agent's skill installation method, or ask the agent to read its [SKILL.md](document-translation/SKILL.md). Give it the source or the existing project directory, your target language, and the desired output.
-
-> Use document-translation to resume my translation from this project folder. Keep the existing glossary and artwork placements, and build an EPUB from the reviewed text.
-
-The core workflow can use the tools already available to the agent. Use the [manifest example](document-translation/references/checkpoints-and-review.md#portable-manifest-version-1) for a new project, or keep an existing project's checkpoints and build tools.
+> Use document-translation to OCR these Japanese screenshots. Preserve illustration candidates and source locators. Stop before translation.
 
 | Optional stage | Requirements |
 | --- | --- |
-| [Live capture](document-translation/references/capture.md) | Windows desktop, Python 3.10+, Pillow, and Tesseract for page-number recognition |
-| [Image import and OCR](document-translation/references/ingest-and-ocr.md) | Python 3.10+ and Pillow. OCR also needs Tesseract with the chosen language models. |
-| [Numbered translation batches](document-translation/references/checkpoints-and-review.md#prepare-and-validate-numbered-prose) | Python 3.10+ standard library |
-| [EPUB build and validation](document-translation/references/epub.md) | Python 3.10+ standard library |
+| [Live capture](document-translation/references/capture.md) | Windows, Python 3.10+, Pillow, Tesseract numeric labels |
+| [Image OCR and source review](document-translation/references/ingest-and-ocr.md) | Python 3.11+, Pillow, NDLOCR-Lite 2.0.0 in the selected environment |
+| [Numbered batches](document-translation/references/checkpoints-and-review.md) | Python 3.10+ standard library; current source maps or accessible UTF-8 text |
+| [EPUB export](document-translation/references/epub.md) | Python 3.10+ standard library; retained source revision dependencies for new tracked batches |
 
-## Develop and test
+Install OCR in an isolated Python environment: `python -m pip install ndlocr-lite==2.0.0 Pillow`. Use the runner's `--python` option to select that environment. The official CLI downloads missing default weights on first OCR execution; subsequent runs reuse its model cache. CPU is the baseline. This skill adds no GPU requirement or alternative document OCR engine.
 
-Run the synthetic tests from this directory.
+The agent normally reads numbered normalized text. Native TXT/JSON/XML and original images remain local evidence; scripts handle source lookup, line coverage, illustration crops, and cache reuse. Evidence-bound text/order reviews survive normalization rebuilds. New source inventory bindings reconcile accepted references with all known passages and artwork. Legacy project manifests remain usable and explicitly unbound. Native reader checks prefer the optional SumatraPDF CLI (3.7+ builds with console support), separately from EPUB conformance and visual inspection.
+
+See [validation results and known limits](VALIDATION.md). Long-column splitting remains opt-in recovery: it helped selected failures but worsened the broader held-out sample. Confidence values describe detection, not transcription accuracy.
+
+Run the synthetic regressions:
 
 ```text
 python -B -m unittest discover -s tests -v
 ```
 
-Keep project captures, OCR, draft translations, and exported books outside this repository. The tests generate their own text and illustration fixture in a temporary directory.
+Install Pillow to exercise the image/capture tests; those modules are skipped when Pillow is unavailable. Ordinary tests need no OCR weights, GPU, network, or book material. Keep project screenshots, OCR, translations, and exported books outside this repository.

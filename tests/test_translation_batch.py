@@ -46,7 +46,7 @@ class TranslationBatchTests(unittest.TestCase):
     def test_merge_split_and_skip_preserve_the_existing_batch_format(self):
         batch = translation_batch.checked_batch(self.ledger, self.response(
             "[001-002]\nUne phrase.\n\n[003]\nPremier.\n\nSecond.\n\n[004]\n!skip Running header"
-        ))
+        ), root=self.root)
         reviewed = batch["units"][0]
         verify_blocks(reviewed, Unit("chapter-1", "text", "Fixture"), {})
         self.assertEqual(reviewed["blocks"][0]["source"], ["First half", "of the sentence."])
@@ -84,7 +84,7 @@ class TranslationBatchTests(unittest.TestCase):
             [self.first, self.second], root=self.root, unit="chapter-1", first_block=2, last_block=3,
         )
         with self.assertRaisesRegex(ValueError, "matching !batch line"):
-            translation_batch.checked_batch(changed, self.response("[001-004]\nPrior draft"))
+            translation_batch.checked_batch(changed, self.response("[001-004]\nPrior draft"), root=self.root)
 
     def test_retries_keep_an_existing_checkpoint(self):
         path = self.root / "ledger.json"
@@ -94,6 +94,23 @@ class TranslationBatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Existing file differs"):
             translation_batch.save_once(path, {"unexpected": True})
         self.assertEqual(path.read_bytes(), original)
+
+    def test_exact_next_anchor_and_quote_boundary_are_advisory(self):
+        self.assertEqual(self.ledger['next_anchor']['block'], 4)
+        self.assertEqual(self.ledger['next_anchor']['text'], 'Later scope.')
+        self.first.write_text('「彼は『はい』と言った。', encoding='utf-8')
+        ledger = translation_batch.prepare([self.first], root=self.root, unit='u01')
+        self.assertTrue(ledger['next_anchor']['requires_next_file'])
+        self.assertEqual(translation_batch.boundary_warnings(ledger)[0]['code'], 'open_quotation')
+        ledger['passages'][0]['text'] = '「彼は『はい』と言った。」'
+        self.assertEqual(translation_batch.boundary_warnings(ledger), [])
+
+    def test_dialogue_newline_warning_leaves_paragraph_semantics_unchanged(self):
+        text = '「第一句。」\n「第二句。」'
+        self.assertEqual(translation_batch.paragraphs(text), [text])
+        self.assertEqual(len(translation_batch.target_warnings([text])), 1)
+        for text in ('Soft wrapped\nprose.', '住所\n第二行', '詩の一行\n次の一行', '「第一句。」\n\n「第二句。」'):
+            self.assertEqual(translation_batch.target_warnings(translation_batch.paragraphs(text)), [])
 
 
 if __name__ == "__main__":
