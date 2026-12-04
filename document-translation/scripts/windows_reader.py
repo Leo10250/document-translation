@@ -44,6 +44,7 @@ class WindowsReader:
         self.user.GetForegroundWindow.restype = wintypes.HWND
         self.user.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
         self.user.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+        self.user.GetCursorPos.argtypes = (ctypes.POINTER(wintypes.POINT),)
         self.user.IsIconic.argtypes = (wintypes.HWND,)
         self.user.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(Input), ctypes.c_int)
         self.user.SendInput.restype = wintypes.UINT
@@ -74,6 +75,14 @@ class WindowsReader:
         frame = ImageGrab.grab(bbox=self.geometry, all_screens=True)
         self._verify_geometry()
         return frame
+
+    def pointer_position(self):
+        """Window-relative physical pixels; read only, never move/hide the cursor."""
+        self._verify_geometry()
+        point = wintypes.POINT()
+        if not self.user.GetCursorPos(ctypes.byref(point)):
+            raise RuntimeError('Cannot verify the capture pointer position')
+        return point.x - self.geometry[0], point.y - self.geometry[1]
 
     def advance(self):
         self._verify_geometry()

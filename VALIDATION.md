@@ -2,7 +2,7 @@
 
 ## Automated checks
 
-The implementation passes 70 offline regression tests (baseline: 51) using:
+The implementation passes 83 offline regression tests (original baseline: 51; before the post-driver follow-up: 70) using:
 
 ```text
 python -B -m unittest discover -s tests -v
@@ -53,4 +53,14 @@ Compare historical Tesseract results if available; do not add it back as a docum
 
 ## Deliberately deferred
 
-The planned comparative live capture trials and pending unnumbered-frame automation remain unvalidated; existing identity/loading/focus/write guards remain enforced. Generic density/repetition/ink/order warnings did not establish sufficient general benefit. GPU optimization, automatic composition merging, exact character boxes, advanced paragraph reconstruction, and comprehensive ruby transcription remain deferred. Legacy accepted manifests remain compatible and explicitly report source scope as unbound until deliberately upgraded.
+Generic density/repetition/ink/order warnings did not establish sufficient general benefit. GPU optimization, automatic composition merging, exact character boxes, advanced paragraph reconstruction, and comprehensive ruby transcription remain deferred. Legacy accepted manifests remain compatible and explicitly report source scope as unbound until deliberately upgraded.
+
+## Post-driver live capture follow-up
+
+Fresh Volume VI / Brave trials in the isolated `live-capture-03/` workspace supersede the earlier capture deferral; driver-interrupted attempts were excluded. F11 succeeded on 10/10 first attempts and all ten exits, prompt toolbar activation on 10/10, and four-second-delayed toolbar activation on 6/10 first attempts (all ten eventually). Three further prose F11 cycles passed. Fresh UI position/geometry records and inspected contact sheets support these limited same-reader observations; they do not establish universal reliability or overlay-free entry.
+
+Both host and Pillow source captures contained the automation cursor/halo. Top-edge parking could overlay an exit control; a static fullscreen toast could survive stability checks. Live unsafe-pointer rejection preserved the numbered checkpoint. Clean source PNGs were viewed and matched by the new startup/resume check. The Windows pointer guard checks padded source/label clearance before/after each grab.
+
+Four real pending captures (cover, full composition, mixed portrait/contents, unnumbered divider) were saved without numeric OCR or navigation, explicitly reviewed with neighboring anchors, and accepted idempotently. Numbered 14/15 resumed to 16/17 without changing its original capture. A real saved-divider numeric/pending replay distinguishes inappropriate numeric rejection from the successful pending path; no general review-time saving is claimed. The reader was returned to its original cover position and restored browser mode.
+
+New regressions cover pending loading/focus/save failures, identity/geometry/profile/neighbor changes, overlapping pages, exact prior-frame joins, numeric conflicts and legacy/full-hash resume integrity. An independent authored-source forward test passed the full capture/exception/resume composition, found a same-size numbered-PNG mutation gap, and verified its fix on both new-hash and unchanged/modified legacy inputs. All preserved old numbered rows remain unchanged; legacy verification uses the existing 12-hex pixel fingerprint rather than claiming full byte integrity. The original Volume V EPUB SHA-256 was checked again and is unchanged.

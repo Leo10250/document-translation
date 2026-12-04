@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import math
 from io import BytesIO
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ import time
 
 from PIL import Image, ImageOps, ImageStat
 
-from source_files import box, crop, digest, identifier, indexed_pages, positive_int, read_json, save_atomic, save_json
+from source_files import box, crop, digest, file_digest, identifier, indexed_pages, pixel_box, positive_int, read_json, save_atomic, save_json
 
 
 def tesseract_path(configured):
@@ -59,6 +60,11 @@ def read_profile(path):
     ):
         raise ValueError("single_pages maps printed page numbers to zero-based slots")
     loading = profile.get("loading_gray")
+    if 'pointer_guard' in profile and type(profile['pointer_guard']) is not bool:
+        raise ValueError('pointer_guard must be a boolean')
+    padding = profile.get('pointer_padding', 96)
+    if type(padding) is not int or padding < 0:
+        raise ValueError('pointer_padding must be a nonnegative physical-pixel distance')
     if loading is not None and (
         not isinstance(loading, list) or len(loading) != 2
         or any(type(number) is not int for number in loading)
@@ -109,17 +115,57 @@ def check_pages(frame, profile, expected, read_label):
     return None
 
 
-def wait_for_frame(reader, profile, expected, read_label, *, timeout, poll=0.22):
+def guarded_grab(reader, profile):
+    pointer = getattr(reader, 'pointer_position', None)
+    enabled = profile.get('pointer_guard', pointer is not None)
+    if enabled and pointer is None:
+        raise RuntimeError('This capture adapter cannot verify pointer position')
+    before = pointer() if enabled else None
+    frame = reader.grab().convert('RGB')
+    after = pointer() if enabled else None
+    if enabled:
+        region = pixel_box(frame.size, profile['region'])
+        size = (region[2]-region[0], region[3]-region[1])
+        padding = profile.get('pointer_padding', 96)
+        for point in (before, after):
+            if len(point) != 2 or not all(math.isfinite(v) for v in point):
+                raise RuntimeError('Invalid pointer position from capture adapter')
+            for page in profile['pages']:
+                for name in ('crop', 'label'):
+                    bounds = pixel_box(size, page[name])
+                    left, top, right, bottom = [v+region[i % 2] for i,v in enumerate(bounds)]
+                    if left-padding <= point[0] <= right+padding and top-padding <= point[1] <= bottom+padding:
+                        raise RuntimeError('Pointer/overlay clearance overlaps source or label region; park the pointer outside the page before capturing')
+    return crop(frame, profile['region'])
+
+
+def verify_setup(frame, profile, evidence):
+    """Match actually reviewed source pixels, including labels, before saving/turning."""
+    with Image.open(evidence) as image:
+        reviewed = image.convert('RGB')
+    if reviewed.size != frame.size:
+        raise RuntimeError('Reviewed setup geometry differs from live capture')
+    for page in profile['pages']:
+        for name in ('crop', 'label'):
+            if fingerprint(crop(frame, page[name])) != fingerprint(crop(reviewed, page[name])):
+                raise RuntimeError('Live source differs from reviewed setup evidence; inspect overlays, position and layout before resuming')
+
+
+def wait_for_frame(reader, profile, expected, read_label, *, timeout, poll=0.22, identity_pending=False):
     deadline = time.monotonic() + timeout
     previous = rejected = None
     reason = "The reader has yet to show two identical consecutive frames"
     while time.monotonic() < deadline:
-        frame = crop(reader.grab().convert("RGB"), profile["region"])
+        frame = guarded_grab(reader, profile)
         key = fingerprint(frame)
         if key == previous and key != rejected:
-            reason = check_pages(frame, profile, expected, read_label)
+            if identity_pending:
+                reason = next((f'Slot {slot+1} shows a loading panel' for slot,page in enumerate(profile['pages'])
+                               if loading_panel(crop(frame, page['crop']), profile.get('loading_gray'))), None)
+            else:
+                reason = check_pages(frame, profile, expected, read_label)
             if reason is None:
-                confirmation = crop(reader.grab().convert("RGB"), profile["region"])
+                confirmation = guarded_grab(reader, profile)
                 if confirmation.size == frame.size and fingerprint(confirmation) == key:
                     return frame
                 reason = "The reader changed while the page labels were being verified"
@@ -145,7 +191,7 @@ def write_png(path, frame):
     save_atomic(path, buffer.getvalue(), check=verify)
 
 
-def capture(reader, profile, index_path, first, last, read_label, *, timeout, observe=False, advance_from_last=False):
+def capture(reader, profile, index_path, first, last, read_label, *, timeout, observe=False, advance_from_last=False, setup_evidence=None):
     index_path = index_path.resolve()
     expected_run = {"profile": digest(profile), "first": first}
     if index_path.exists():
@@ -159,11 +205,21 @@ def capture(reader, profile, index_path, first, last, read_label, *, timeout, ob
         for image in {page.image for page in existing}:
             if not image.is_file():
                 raise ValueError(f"A previously accepted capture is missing: {image}")
-        if existing:
-            with Image.open(existing[-1].image) as last_image:
-                last_image.load()
-                if list(last_image.size) != index.get("frame_size"):
-                    raise ValueError("The saved capture geometry differs from the index")
+            with Image.open(image) as saved_image:
+                saved_image.load()
+                if list(saved_image.size) != index.get('frame_size'):
+                    raise ValueError('The saved capture geometry differs from the index')
+                pixels = fingerprint(saved_image.convert('RGB'))
+            rows = [row for row in index['pages'] if (index_path.parent/row['image']).resolve() == image]
+            hashes = {row.get('image_sha256') for row in rows}
+            if hashes != {None}:
+                if hashes != {file_digest(image)}:
+                    raise ValueError('Previously accepted capture bytes changed or hash records disagree')
+            else:
+                # Older runs already encode a pixel fingerprint in their generated filename.
+                legacy = re.fullmatch(re.escape(profile['layout'])+r'-[0-9]{5,}-[0-9]{5,}-([0-9a-f]{12})\.png',image.name)
+                if legacy is None or not pixels.startswith(legacy[1]):
+                    raise ValueError('Legacy capture pixels changed or have no verifiable fingerprint')
     else:
         index = {"schema_version": 1, "layout": profile["layout"], "pages": [], "capture_run": expected_run}
     current = first + len(index["pages"])
@@ -179,20 +235,28 @@ def capture(reader, profile, index_path, first, last, read_label, *, timeout, ob
         frame = wait_for_frame(reader, profile, predecessor, read_label, timeout=timeout)
         if list(frame.size) != index["frame_size"]:
             raise RuntimeError("The saved capture geometry differs from the live reader")
+        if setup_evidence:
+            verify_setup(frame, profile, setup_evidence)
+            setup_evidence = None
         reader.advance()
     while current <= last:
         expected = page_slots(profile, current)
         frame = wait_for_frame(reader, profile, expected, read_label, timeout=timeout)
+        if setup_evidence:
+            verify_setup(frame, profile, setup_evidence)
+            setup_evidence = None
         size = list(frame.size)
         if index.setdefault("frame_size", size) != size:
             raise RuntimeError("The saved capture geometry differs from the live reader")
         high = max(expected.values())
         file = f"captures/{profile['layout']}-{current:05}-{high:05}-{fingerprint(frame)[:12]}.png"
         write_png(index_path.parent / file, frame)
+        saved_hash = file_digest(index_path.parent / file)
         for slot, label in expected.items():
             index["pages"].append({
                 "id": f"p{label:05}", "label": label, "kind": "text", "slot": slot,
                 "image": file, "crop": profile["pages"][slot]["crop"],
+                "image_sha256": saved_hash,
             })
         save_json(index_path, index)
         print(f"Saved and indexed pages {current}-{high}. Next numbered page is {high + 1}.", flush=True)
@@ -257,6 +321,7 @@ def main():
     run.add_argument("--timeout", type=positive_int, default=30)
     run.add_argument("--observe", action="store_true", help="Wait for manual turns without sending input")
     run.add_argument("--advance-from-last", action="store_true", help="Verify and turn from the last accepted spread")
+    run.add_argument('--setup-evidence', type=Path, help='Actually viewed clean saved-frame PNG; source pixels must match at startup')
     run.add_argument("--tesseract", default="tesseract")
     run.add_argument("--tessdata-dir", type=Path)
     run.add_argument("--label-language", default="eng")
@@ -288,7 +353,7 @@ def main():
             write_png(args.output, crop(reader.grab().convert("RGB"), profile["region"]))
             return
         next_page = capture(reader, profile, args.index, args.first, args.last, read_label,
-                            timeout=args.timeout, observe=args.observe, advance_from_last=args.advance_from_last)
+                            timeout=args.timeout, observe=args.observe, advance_from_last=args.advance_from_last, setup_evidence=args.setup_evidence)
         print(f"Capture complete. Next numbered page is {next_page}.")
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
         parser.exit(1, f"Capture stopped: {exc}\n")
