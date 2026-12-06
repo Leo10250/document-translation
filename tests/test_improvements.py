@@ -13,13 +13,17 @@ try:
 except ImportError as exc:
     raise unittest.SkipTest('Pillow required for optional image-stage tests') from exc
 import epub_preview
+import inspect_source
 import recognition_candidate
-from source_files import Page, page_image, read_json
+import source_screen
+from source_files import Page, file_digest, page_image, read_json, save_json
 from source_text import parse_source, raw_outputs, save_source, source_document
 from ndl_fixtures import native
 
 
 class ImprovementTests(unittest.TestCase):
+    BODY = 'いろはにほへとちりぬるをわかよたれそつねならむうゐのおくやまけふこえてあさきゆめみ'
+
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -60,6 +64,141 @@ class ImprovementTests(unittest.TestCase):
         Image.new('RGB', (100,1000), 'blue').save(image)
         with self.assertRaisesRegex(ValueError, 'capture changed'):
             recognition_candidate.candidate(source, 'p01-l0001', self.root/'candidates', recognize, {'model':'v1'})
+
+    def mapped_page(self, lines, kind='text'):
+        image = self.root/'p01.png'
+        Image.new('RGB', (200, 1000), 'white').save(image)
+        _, identity = page_image(Page('p01', image, kind, None))
+        stem = native(self.root/'native/p01', size=(200, 1000), lines=[
+            {**line, 'order': index} for index, line in enumerate(lines)])
+        xml, _, _ = raw_outputs(stem)
+        doc = parse_source('p01', identity, xml, raw_key='raw-v1', input_box=[0, 0, 200, 1000], provenance={}, kind=kind)
+        path = self.root/'source.json'
+        save_source(path, doc)
+        return path
+
+    def sample_columns(self):
+        return [{'text': self.BODY[:40], 'box': [x, 10, x + 20, 810]} for x in (120, 150, 180)]
+
+    def test_screen_keeps_short_columns_and_filters_only_eligible_repetition(self):
+        raw = 'あいうえおかきくけこ' * 4
+        path = self.mapped_page(self.sample_columns() + [
+            {'text': self.BODY[:36], 'box': [15, 10, 35, 810]},
+            {'text': raw, 'box': [40, 10, 60, 810]},
+            {'text': ' も' * 6, 'box': [65, 10, 85, 140]},
+        ])
+        cache = self.root/'screen'
+        model_calls = []
+
+        def recognize(image):
+            model_calls.append(image.size)
+            return {1: raw, 2: raw[:20], 3: raw[20:]}[len(model_calls)]
+
+        with patch.object(source_screen, 'recognizer', return_value=(recognize, {'model': 'fixture'})) as load:
+            result = source_screen.screen([path], cache)
+        load.assert_called_once()
+        self.assertEqual(len(model_calls), 3)
+        self.assertEqual(result['summary']['initial_candidates'], 3)
+        self.assertEqual(result['summary']['split_results'], 1)
+        self.assertEqual([(row['id'], row['reason']) for row in result['review']],
+                         [('p01-l0004', 'short_column'), ('p01-l0006', 'repetition')])
+
+        # A stale/missing machine record must block the cache-only check, without invoking the model.
+        machine_cache = next((cache/'pages').glob('*.json'))
+        with patch.object(source_screen, 'recognizer') as load, patch.object(source_screen, 'candidate') as retry:
+            self.assertEqual(source_screen.screen([path], cache)['review'], result['review'])
+            self.assertEqual(source_screen.screen([path], cache, cached_only=True)['review'], result['review'])
+            machine_cache.write_text('{}', encoding='utf-8')
+            self.assertEqual(source_screen.screen([path], cache, cached_only=True)['attention'][0]['reason'],
+                             'screening_cache_missing_or_stale')
+        load.assert_not_called()
+        retry.assert_not_called()
+
+        # If only the screen record is lost, the existing recognition candidate can still be replayed.
+        with patch.object(source_screen, 'recognizer', return_value=(recognize, {'model': 'fixture'})):
+            self.assertEqual(source_screen.screen([path], cache)['review'], result['review'])
+        self.assertEqual(len(model_calls), 3)
+
+    def test_repetition_requires_five_edits_and_failed_crop_remains_queued(self):
+        raw = 'あいうえおかきくけこ' * 4
+        path = self.mapped_page(self.sample_columns() + [{'text': raw, 'box': [45, 10, 65, 810]}])
+        for edits in (4, 5):
+            alternative = '字' * edits + raw[edits:]
+            response = {'candidate': alternative, 'segments': [{'text': alternative[:20]}, {'text': alternative[20:]}],
+                        'result_digest': 'fixture'}
+            with patch.object(source_screen, 'recognizer', return_value=(None, {})), \
+                    patch.object(source_screen, 'candidate', return_value=response):
+                result = source_screen.screen([path], self.root/f'cache-{edits}')
+            self.assertEqual([row['split_distance'] for row in result['review']], [5] if edits == 5 else [])
+        for error in (OSError('unreadable crop'), ImportError('recognizer missing')):
+            with patch.object(source_screen, 'candidate', side_effect=error), \
+                    patch.object(source_screen, 'recognizer', return_value=(None, {})):
+                result = source_screen.screen([path], self.root/'retry-error')
+            self.assertFalse(result['summary']['ready'])
+            self.assertEqual(result['summary']['split_results'], 0)
+            self.assertEqual(result['review'][0]['detail'], str(error))
+        with patch.object(source_screen, 'recognizer', side_effect=ImportError('NDLOCR unavailable')):
+            result = source_screen.screen([path], self.root/'unavailable-model')
+        self.assertEqual(result['review'][0]['detail'], 'NDLOCR unavailable')
+
+    def test_screen_falls_back_to_full_page_and_reuses_the_decision(self):
+        lines = [{'text': self.BODY[:13], 'box': [20, 10, 130, 24]}]
+        path = self.mapped_page(lines)
+        cache = self.root/'screen'
+        reasons = source_screen.screen([path], cache)['attention'][0]['limits']
+        self.assertEqual(reasons, ['unsupported_body_layout', 'insufficient_pitch_samples'])
+        narrow = Path(inspect_source.evidence(path, ids=['p01-l0001'])['image'])
+        inspect_source.review_line(path, 'p01-l0001', reason='Read crop', image=narrow)
+        self.assertFalse(source_screen.screen([path], cache, cached_only=True)['summary']['ready'])
+        full = Path(inspect_source.evidence(path, full_page=True)['image'])
+        inspect_source.review_line(path, 'p01-l0001', reason='Checked whole page and order', image=full)
+        result = source_screen.screen([path], cache, cached_only=True)
+        self.assertTrue(result['summary']['ready'])
+        self.assertEqual(result['full_page_review_reused'][0]['reasons'], reasons)
+        full.write_bytes(b'damaged evidence')
+        self.assertFalse(source_screen.screen([path], cache, cached_only=True)['summary']['ready'])
+
+    def test_empty_and_unreadable_source_require_resolution(self):
+        path = self.mapped_page([], kind='blank')
+        cache = self.root/'screen'
+        self.assertFalse(source_screen.screen([path], cache)['summary']['ready'])
+        full = Path(inspect_source.evidence(path, full_page=True)['image'])
+        inspect_source.review_page(path, kind='blank', reason='Checked blank page', image=full)
+        self.assertTrue(source_screen.screen([path], cache, cached_only=True)['summary']['ready'])
+        doc = read_json(path)
+        del doc['page_review']['evidence_sha256']
+        save_json(path, doc)
+        self.assertTrue(source_screen.screen([path], cache, cached_only=True)['summary']['ready'])
+        capture = self.root/'p01.png'
+        capture.write_bytes(b'not an image')
+        doc = read_json(path)
+        doc['source']['image_sha256'] = file_digest(capture)
+        save_json(path, doc)
+        result = source_screen.screen([path], cache)
+        self.assertEqual(result['attention'][0]['reason'], 'source_unavailable')
+        self.assertFalse(result['summary']['ready'])
+
+    def test_changed_raw_key_requires_rescreening_before_cached_clear_check(self):
+        path = self.mapped_page(self.sample_columns())
+        cache = self.root/'screen'
+        self.assertTrue(source_screen.screen([path], cache)['summary']['ready'])
+        doc = read_json(path)
+        doc['raw_key'] = 'raw-v2'
+        save_json(path, doc)
+        with patch.object(source_screen, 'recognizer') as load:
+            result = source_screen.screen([path], cache, cached_only=True)
+        load.assert_not_called()
+        self.assertEqual(result['attention'][0]['reason'], 'screening_cache_missing_or_stale')
+        self.assertTrue(source_screen.screen([path], cache)['summary']['ready'])
+
+    def test_missing_geometry_blocks_even_with_enough_pitch_samples(self):
+        path = self.mapped_page(self.sample_columns() + [{'text': '欠けた座標', 'box': [40, 1, 60, 100]}])
+        doc = read_json(path)
+        doc['lines'][-1]['bbox'] = None
+        save_json(path, doc)
+        result = source_screen.screen([path], self.root/'screen')
+        self.assertEqual(result['attention'][0]['limits'], ['missing_geometry'])
+        self.assertFalse(result['summary']['ready'])
 
     def test_optional_reader_missing_and_unsupported_do_not_change_export(self):
         with patch.object(epub_preview, 'discover', return_value=None):

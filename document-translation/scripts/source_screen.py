@@ -1,0 +1,235 @@
+"""Screen regular vertical body text before translation, without changing the OCR."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+import re
+from statistics import median
+
+from PIL import Image
+
+from inspect_source import check_evidence, checked_source
+from recognition_candidate import RECIPE as SPLIT_RECIPE, candidate, recognizer, split_eligible
+from source_files import digest, identifier, read_json, save_json
+from source_text import contains
+
+
+RECIPE = "vertical-pitch4-repeat5-gap12-run6-split5-v1"
+REPETITION = re.compile(r"(.{5,}).{0,12}\1|(.)\2{5,}")
+
+
+def geometry(bounds, box):
+    if (not isinstance(box, list) or len(box) != 4
+            or any(type(value) not in (int, float) or not math.isfinite(value) for value in box)
+            or not contains(bounds, box)):
+        return None
+    left, top, right, bottom = map(int, box)
+    return (right - left, bottom - top) if right > left and bottom > top else None
+
+
+def normalized(text):
+    return "".join(text.split())
+
+
+def edit_distance(first, second):
+    previous = list(range(len(second) + 1))
+    for i, left in enumerate(first, 1):
+        row = [i]
+        for j, right in enumerate(second, 1):
+            row.append(min(row[-1] + 1, previous[j] + 1, previous[j - 1] + (left != right)))
+        previous = row
+    return previous[-1]
+
+
+def raw_signals(lines, bounds):
+    measured = []
+    samples = []
+    for line in lines:
+        size = geometry(bounds, line["bbox"])
+        if line["type"] != "本文" or not size or size[1] <= 3 * size[0]:
+            continue
+        text = normalized(line["raw_text"])
+        measured.append((line["id"], text, size[1]))
+        if len(text) >= 20:
+            samples.append(size[1] / len(text))
+    pitch = median(samples) if len(samples) >= 3 else None
+    signals = {}
+    for key, text, height in measured:
+        if pitch is not None and height / pitch - len(text) >= 4:
+            signals[key] = "short_column"
+        elif REPETITION.search(text):
+            signals[key] = "repetition"
+    return {"signals": signals, "splits": {}}
+
+
+def read_cache(path, identity):
+    try:
+        envelope = read_json(path)
+        data = envelope["result"]
+        if (isinstance(data, dict) and isinstance(data.get("signals"), dict) and isinstance(data.get("splits"), dict)
+                and envelope["identity"] == identity and envelope["result_digest"] == digest(data)):
+            return data
+    except (OSError, ValueError, KeyError):
+        pass
+    return None
+
+
+def verified_line(path, doc, line, *, full_page=False):
+    review = doc.get("reviews", {}).get(line["id"])
+    if not review or (review.get("pixel_digest"), review.get("raw_key"), review.get("before"),
+                      review.get("bbox"), review.get("after"), review.get("decision")) != (
+                      doc["source"]["pixel_digest"], doc["raw_key"], line["raw_text"],
+                      line["bbox"], line["text"], line["status"]):
+        return False
+    try:
+        evidence = path.parent / review["evidence"]
+        record = check_evidence(doc, evidence, line["id"] if line["bbox"] else None,
+                                bounds=doc["source"]["crop_box"] if full_page or not line["bbox"] else None)
+        return review["evidence_sha256"] == record["evidence_sha256"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def layout_limits(doc, lines):
+    if not lines and doc["kind"] in ("blank", "illustration"):
+        return ["non_text_page"]
+    bounds = doc["source"]["crop_box"]
+    body = [(geometry(bounds, line["bbox"]), len(normalized(line["raw_text"])))
+            for line in lines if line["type"] == "本文"]
+    reasons = []
+    if any(geometry(bounds, line["bbox"]) is None for line in lines):
+        reasons.append("missing_geometry")
+    if not body or any(size and size[0] >= size[1] and count >= 5 for size, count in body):
+        reasons.append("unsupported_body_layout")
+    if sum(bool(size and size[1] > 3 * size[0] and count >= 20) for size, count in body) < 3:
+        reasons.append("insufficient_pitch_samples")
+    return reasons
+
+
+def verified_layout(path, doc, lines):
+    if lines:
+        return all(verified_line(path, doc, line, full_page=True) for line in lines)
+    review = doc.get("page_review", {})
+    if (doc["kind"] not in ("blank", "illustration") or review.get("kind") != doc["kind"]
+            or review.get("raw_key") != doc["raw_key"] or review.get("pixel_digest") != doc["source"]["pixel_digest"]):
+        return False
+    try:
+        evidence = check_evidence(doc, path.parent / review["evidence"], bounds=doc["source"]["crop_box"])
+        # Older page decisions recorded the hash in the evidence sidecar only.
+        return evidence["evidence_sha256"] == review.get("evidence_sha256", evidence["evidence_sha256"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def screen(paths, cache, *, cached_only=False):
+    paths = [Path(path).resolve() for path in paths]
+    if not paths or len(set(paths)) != len(paths):
+        raise ValueError("Supply distinct source maps for the chapter or section")
+    cache = Path(cache).resolve()
+    report = {"review": [], "attention": [], "full_page_review_reused": [], "summary": {
+        "pages": len(paths), "cached_pages": 0, "initial_candidates": 0, "split_results": 0}}
+    summary = report["summary"]
+    readable = set()
+    retry = None
+    unavailable = None
+    for path in paths:
+        where = {"source": str(path)}
+        try:
+            doc = checked_source(path)
+            where["page"] = identifier(doc["page_id"])
+            source = doc["source"]
+            bounds = source["crop_box"]
+            raw = [{key: line[key] for key in ("id", "raw_text", "type", "bbox")} for line in doc["lines"]
+                   if line["detected_status"] != "excluded"]
+            identity = digest([RECIPE, SPLIT_RECIPE, where["page"], doc["raw_key"], bounds, source["pixel_digest"],
+                               source["image_sha256"], sorted(raw, key=lambda line: line["id"])])
+            record_path = cache / "pages" / f"{where['page']}-{identity}.json"
+            result = read_cache(record_path, identity)
+            changed = result is None
+            if result is None:
+                if cached_only:
+                    report["attention"].append({**where, "reason": "screening_cache_missing_or_stale"})
+                    continue
+                if source["image_sha256"] not in readable:
+                    with Image.open(source["image"]) as image:
+                        image.load()
+                    readable.add(source["image_sha256"])
+                result = raw_signals(raw, bounds)
+            else:
+                summary["cached_pages"] += 1
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            report["attention"].append({**where, "reason": "source_unavailable", "detail": str(error)})
+            continue
+
+        summary["initial_candidates"] += len(result["signals"])
+        active = []
+        for line in doc["lines"]:
+            key = line["id"]
+            if line["status"] == "excluded" and line["detected_status"] == "excluded":
+                continue
+            reason = result["signals"].get(key)
+            if key in doc.get("reviews", {}):
+                if verified_line(path, doc, line):
+                    if line["status"] != "excluded":
+                        active.append(line)
+                    continue
+                reason = "stale_line_review"
+            active.append(line)
+            if line["status"] == "review" and reason != "stale_line_review":
+                reason = "structural_line_review"
+            entry = {**where, "id": key, "text": line["text"], "reason": reason}
+            if reason == "repetition":
+                size = geometry(bounds, line["bbox"])
+                if size and split_eligible(*size):
+                    guess = result["splits"].get(key)
+                    if guess is None and not cached_only and unavailable is None:
+                        if retry is None:
+                            try:
+                                retry = recognizer()
+                            except Exception as error:
+                                unavailable = str(error)
+                        if retry is not None:
+                            try:
+                                derived = candidate(path, key, cache / "candidates", *retry)
+                                text = normalized(derived["candidate"])
+                                if any(not normalized(segment["text"]) for segment in derived["segments"]):
+                                    raise ValueError("Split OCR returned an empty segment")
+                                guess = {"distance": edit_distance(normalized(line["raw_text"]), text),
+                                         "candidate": derived["candidate"], "result_digest": derived["result_digest"]}
+                                result["splits"][key] = guess
+                                changed = True
+                            except Exception as error:
+                                entry["detail"] = str(error)
+                    if guess is not None:
+                        if guess["distance"] < 5:
+                            continue
+                        entry.update({"split_distance": guess["distance"], "candidate": guess["candidate"]})
+                    else:
+                        entry.setdefault("detail", unavailable or "No usable cached split reading")
+            if reason:
+                report["review"].append(entry)
+
+        limits = layout_limits(doc, active)
+        if limits:
+            if verified_layout(path, doc, active):
+                report["full_page_review_reused"].append({**where, "reasons": limits})
+            else:
+                report["attention"].append({**where, "reason": "full_page_review_required", "limits": limits})
+        report["attention"].extend({**where, "reason": issue["code"], "detail": issue["detail"]}
+                                   for issue in doc["issues"] if issue.get("blocking"))
+        summary["split_results"] += len(result["splits"])
+        if changed:
+            save_json(record_path, {"identity": identity, "result": result, "result_digest": digest(result)})
+    summary["ready"] = not report["review"] and not report["attention"]
+    return report
+
+
+def require_clear(paths, cache):
+    report = screen(paths, cache, cached_only=True)
+    if not report["summary"]["ready"]:
+        pending = report["attention"] + report["review"]
+        first = pending[0]
+        location = first.get("id", first.get("page", first["source"]))
+        raise ValueError(f"Source screening requires review at {location} ({first['reason']}, "
+                         f"{len(pending)} open). Run inspect_source.py screen for details.")

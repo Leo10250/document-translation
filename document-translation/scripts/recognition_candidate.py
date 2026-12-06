@@ -15,6 +15,10 @@ from source_text import contains
 RECIPE = 'vertical-h700-aspect20-middle8pct-lowink180-v1'
 
 
+def split_eligible(width, height):
+    return width > 0 and height >= 700 and height >= 20 * width
+
+
 def split_row(image):
     import numpy as np
     ink = (np.asarray(image.convert('L')) < 180).sum(axis=1)
@@ -49,7 +53,7 @@ def candidate(path, line_id, output, recognize, runtime):
     bounds = list(map(int, identity['bbox']))
     with Image.open(document['source']['image']) as source:
         image = ImageOps.exif_transpose(source).convert('RGB').crop(bounds)
-    if image.height < 700 or image.height/image.width < 20:
+    if not split_eligible(*image.size):
         raise ValueError('This experimental recipe is limited to long narrow vertical columns')
     row = split_row(image)
     boxes = [[bounds[0], bounds[1], bounds[2], bounds[1]+row],
@@ -79,14 +83,28 @@ def recognizer():
         raise ValueError('Use the installed NDLOCR-Lite v2 environment')
     base = Path(parseq.__file__).parent
     name = 'parseq-ndl-24x768-100-tiny-153epoch-261124.onnx'
-    weights = next((p for p in (base/'model'/name, model_cache_dir()/name) if p.is_file()), None)
+    locations = [base/'model'/name, model_cache_dir()/name]
+    if sys.platform == 'win32':
+        locations.append(Path.home()/'AppData/Local/ndlocr-lite/models/v2'/name)
+    weights = next((p for p in locations if p.is_file()), None)
     if weights is None:
         raise ValueError('Pre-provision the official 100-character model; this helper never downloads weights')
     runtime = runtime_fingerprint(sys.executable)
+    weight_sha = file_digest(weights)
+    if weight_sha != '06462b0dbd5b0b8508545c8c3d485cf20dbf4ffa652fe145e69c9e7457080602':
+        raise ValueError('The recovery model does not match the official NDLOCR-Lite v2 weights')
     runtime.update(pillow=importlib.metadata.version('Pillow'), numpy=importlib.metadata.version('numpy'),
-                   onnxruntime=importlib.metadata.version('onnxruntime'), device='cpu', weight_sha256=file_digest(weights))
-    model = parseq.PARSEQ(str(weights), list(yaml.safe_load((base/'config/NDLmoji.yaml').read_text(encoding='utf-8'))['model']['charset_train']), device='cpu')
-    return lambda image: model.read(np.asarray(image)[:,:,::-1].copy()), runtime
+                   onnxruntime=importlib.metadata.version('onnxruntime'), device='cpu', weight_sha256=weight_sha)
+    model = None
+
+    def read(image):
+        nonlocal model
+        if model is None:
+            charset = yaml.safe_load((base/'config/NDLmoji.yaml').read_text(encoding='utf-8'))['model']['charset_train']
+            model = parseq.PARSEQ(str(weights), list(charset), device='cpu')
+        return model.read(np.asarray(image)[:,:,::-1].copy())
+
+    return read, runtime
 
 
 if __name__ == '__main__':

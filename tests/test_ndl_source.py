@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "document-translati
 import build_epub
 import inspect_source
 import ocr_images
+import source_screen
 from source_files import Page, digest, page_image, read_json, save_json
 from source_text import parse_source, raw_outputs, refresh, save_source, source_document, validate_coverage
 import translation_batch
@@ -67,6 +68,54 @@ class NDLSourceTests(unittest.TestCase):
                   "units": [{"id": "u01", "kind": "text", "locator": "p12"}],
                   "batches": [{"id": "b01", "section": "c01", "title": "第一章", "path": "reviewed/01.json"}]})
         return ledger, batch_path, manifest
+
+    def test_prepare_optionally_enforces_screening_before_writing_a_ledger(self):
+        self.run_import()
+        source = self.map_path()
+        cache = self.root/'screen'
+        ledger = self.root/'gated-ledger.json'
+        script = Path(translation_batch.__file__)
+        command = [sys.executable, '-B', str(script), 'prepare', str(ledger), '--unit', 'u01',
+                   '--screen-cache', str(cache), str(source.with_suffix('.txt'))]
+        result = subprocess.run(command, capture_output=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'screening_cache_missing_or_stale', result.stderr)
+        self.assertFalse(ledger.exists())
+        self.assertEqual(len(translation_batch.prepare([source], root=self.root, unit='u01')['passages']), 2)
+        digital = self.root/'original.txt'
+        digital.write_text('静かな朝だった。', encoding='utf-8')
+        self.assertEqual(len(translation_batch.prepare([digital], root=self.root, unit='u01',
+                                                       screen_cache=cache)['passages']), 1)
+
+        self.assertFalse(source_screen.screen([source], cache)['summary']['ready'])
+        result = subprocess.run(command, capture_output=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'full_page_review_required', result.stderr)
+        self.assertFalse(ledger.exists())
+        evidence = Path(inspect_source.evidence(source, full_page=True)['image'])
+        lines = source_document(source)['lines']
+        decisions = [{'id': line['id'], 'reason': 'Checked full page', 'expected_text': line['text']} for line in lines]
+        inspect_source.review_lines(source, decisions, image=evidence)
+        result = subprocess.run(command, capture_output=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
+        self.assertEqual(len(read_json(ledger)['passages']), 2)
+
+    def test_expected_text_guards_queue_edits_and_preserves_atomic_group_review(self):
+        self.run_import()
+        path = self.map_path()
+        first, second = source_document(path)['lines']
+        full = Path(inspect_source.evidence(path, full_page=True)['image'])
+        before = path.read_bytes()
+        decisions = [{'id': first['id'], 'expected_text': first['text'], 'after': '確かな原文。', 'reason': 'Read first'},
+                     {'id': second['id'], 'expected_text': first['text'], 'reason': 'Wrong line'}]
+        with self.assertRaisesRegex(ValueError, 'Current text does not match'):
+            inspect_source.review_lines(path, decisions, image=full)
+        self.assertEqual(path.read_bytes(), before)
+        inspect_source.review_line(path, first['id'], expected_text=first['text'], after='確かな原文。',
+                                   reason='Read first', image=full)
+        self.assertEqual(source_document(path)['lines'][0]['text'], '確かな原文。')
+        with self.assertRaisesRegex(ValueError, 'Current text does not match'):
+            inspect_source.review_line(path, first['id'], expected_text=first['text'], reason='Stale queue', image=full)
 
     def test_import_preserves_native_outputs_and_exact_line_coverage(self):
         rows = self.run_import()

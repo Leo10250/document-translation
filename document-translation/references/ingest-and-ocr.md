@@ -74,6 +74,19 @@ Full-spread imports filter lines by indexed page coordinates without attempting 
 
 ## Targeted evidence and persistent review
 
+Screen the source maps for the chapter or section before preparing its translation. Run the first command in the NDLOCR environment and use the same project-owned cache across sessions:
+
+```text
+python -B <skill-dir>/scripts/inspect_source.py screen <first-source-map.json> <second-source-map.json> --cache <screen-cache>
+python -B <skill-dir>/scripts/inspect_source.py screen <first-source-map.json> <second-source-map.json> --cache <screen-cache> --check
+```
+
+The screen estimates character pitch on regular vertical prose and looks for unexpectedly short text and repeated phrases or symbols. It uses the existing long-column split recipe only to narrow repetition warnings. A short-text warning stays open even when a split agrees. Repetition warnings with ineligible or failed retries remain queued. Retry output is suggested evidence. Use the original image to establish the wording.
+
+Resolve structural warnings and the queue before translating. Use `show --id` for a flagged column and add `--context 1` for an uncertain join. Use `--full-page` for inadequate pitch samples, unsupported layout, or evidence that a column may be missing. For these layout fallbacks, compare the page and persist explicit `review-lines` decisions using full-page evidence. Check every remaining recognized line on that page and save omitted text through the existing source review or supplement workflow. An unreadable capture or a meaningful line without usable coordinates needs source repair or a verified supplement before proceeding. Use the existing `page` command for verified blank or artwork-only pages.
+
+`--check` reads the cache and current evidence without running OCR. A missing or stale screening record, a pending warning, or an unresolved layout fallback fails the check. Verification records remain in the source maps. The screen cache holds derived signals and split readings keyed to the source identity and recipe. Reuse it after corrections, pauses, and cache-resumed normalization. `translation_batch.py prepare --screen-cache` applies the same check to the supplied OCR maps.
+
 ```text
 python -B <skill-dir>/scripts/inspect_source.py show <source-map.json> --id p00012-l0002
 python -B <skill-dir>/scripts/inspect_source.py show <source-map.json> --text "suspected OCR substring" --context 1
@@ -86,11 +99,11 @@ Crops preserve original pixels, include related ruby, and return minimal text pl
 After actually viewing the evidence:
 
 ```text
-python -B <skill-dir>/scripts/inspect_source.py correct <source-map.json> p00012-l0002 --text "verified Japanese source" --reason "Visual correction" --evidence <crop.png>
+python -B <skill-dir>/scripts/inspect_source.py correct <source-map.json> p00012-l0002 --expect-text "current Japanese from queue" --text "verified Japanese source" --reason "Visual correction" --evidence <crop.png>
 python -B <skill-dir>/scripts/inspect_source.py correct <source-map.json> p00012-l0003 --decision excluded --reason "Verified running header" --evidence <crop.png>
 ```
 
-Omit --text to accept an uncertain line unchanged. Evidence must match the capture and contain the line. Corrections retain before/after text, source identity, location, evidence, and reason. Cache reuse preserves them; changed source/OCR requires affected decisions to be revalidated. Stale corrections are surfaced, never blindly reapplied.
+Omit `--text` to accept an uncertain line unchanged. Pass `--expect-text` with the exact current line for a queue-driven correction, then read back the affected passage and its neighbors. Evidence must match the capture and contain the line. Corrections retain before/after text, source identity, location, evidence, and reason. Changes to the source, recognition, or saved evidence reopen the affected screening decisions.
 
 For a verified reading-order repair, use full-page evidence and list **every raw line ID exactly once**, including excluded IDs:
 
@@ -100,7 +113,7 @@ python -B <skill-dir>/scripts/inspect_source.py order <source-map.json> p00012-l
 
 This stores a supported `order_review`, applies it before neighbor-sensitive passage revisions, and replays it on cached normalization. Changed pixels, raw identity, line IDs, or missing/changed evidence block reuse. Older project-specific order metadata is not automatically upgraded; reverify it through this command.
 
-After individually reading several lines in the same evidence image, `inspect_source.py review-lines <source-map.json> <decisions.json> --evidence <crop.png>` saves up to 32 explicit decisions atomically. The JSON object contains `decisions`, each with `id`, `reason`, optional `after`, and optional `decision` (`included` by default). Use one disposition per group; each line retains its own evidence and decision. Invalid/stale evidence or any invalid decision prevents the whole save. Grouping saves calls; it does not replace reading the evidence.
+After individually reading several lines in the same evidence image, `inspect_source.py review-lines <source-map.json> <decisions.json> --evidence <crop.png>` saves up to 32 explicit decisions atomically. The JSON object contains `decisions`, each with `id`, `reason`, and optional `after`, `expected_text`, and `decision` (`included` by default). Use one disposition per group. Each line retains its own evidence and decision. Any invalid decision prevents the whole save.
 
 For an already suspicious long vertical column, an opt-in same-engine experiment is available:
 
@@ -108,7 +121,7 @@ For an already suspicious long vertical column, an opt-in same-engine experiment
 python -B <skill-dir>/scripts/recognition_candidate.py <source-map.json> <candidate-directory> p00012-l0002
 ```
 
-Run in the NDLOCR v2 environment with existing weights. It retains a separate, fingerprinted full-column repeat and two-segment candidate in original-pixel coordinates. It never modifies source maps or native OCR triplets. Inspect the original line and split boundary, then accept only verified wording with `inspect_source.py correct`. Splitting fixed severe development omissions but **increased** held-out errors (54 to 68 across 24 pages); do not apply it to ordinary columns or treat agreement as proof. No generic density/ink/repetition warning rule currently has sufficient evidence for automatic production use.
+Run in the NDLOCR v2 environment with existing weights. It retains a separate, fingerprinted full-column repeat and two-segment candidate in original-pixel coordinates. Inspect the original line and split boundary, then accept only verified wording with `inspect_source.py correct`. Splitting fixed severe development omissions and increased held-out errors from 54 to 68 across 24 pages. Use split readings for triage and recovery candidates.
 
 An invalid line without usable coordinates can be explicitly excluded using full-page evidence. For a visually confirmed out-of-bounds layout false positive, use `inspect_source.py exclude-block <source-map.json> <reported-block-id> --reason "Verified false detection" --evidence <page-crop.png>`. These are recorded review decisions, not silent normalization omissions.
 
@@ -140,7 +153,7 @@ Accepted candidates remain distinct from final story placement. Reuse the existi
 
 ## Review triggers and quality pilot
 
-Ordinary translation consumes normalized Japanese, relevant glossary entries, and adjacent narrative context. Inspect targeted evidence for suspicious wording/names, negation/numbers, structural warnings, unusual gaps, or uncertain joins. Use representative visual spot-checks when establishing a layout and OCR configuration. Avoid full-resolution inspection of every screenshot and repeated investigation of verified corrections.
+Ordinary translation consumes normalized Japanese, relevant glossary entries, and adjacent narrative context. Inspect targeted evidence for suspicious wording, names, negations, numbers, unusual gaps, or uncertain joins. Independently spot-check representative unflagged pages, including new layouts and boundaries. Select those pages independently of the alert list and retain the checked scope and evidence in project notes. If a meaningful miss turns up, investigate that failure class and widen review to the affected layout or section. On new typography, validate the screen before relying on it to narrow quality review.
 
 Keep separate claims for capture scope, OCR processing, normalization line coverage, visual review, and translation coverage. Line accounting proves what happened to recognized text; it cannot prove that the detector saw every source character.
 
