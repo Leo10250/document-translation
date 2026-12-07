@@ -23,12 +23,13 @@ def alias(number):
     return f"{number:03}"
 
 
-def prepare(files, *, root, unit, first_block=1, last_block=None):
+def prepare(files, *, root, unit, first_block=1, last_block=None, screen_cache=None):
     unit = identifier(unit)
     inputs = [file.resolve() for file in files]
     if not inputs or len(set(inputs)) != len(inputs):
         raise ValueError("Supply distinct source files in reading order")
     passages = []
+    maps = []
     source_cache = {}
     for index, path in enumerate(inputs):
         map_path = path if path.suffix.lower() == ".json" else path.with_suffix(".json")
@@ -37,6 +38,7 @@ def prepare(files, *, root, unit, first_block=1, last_block=None):
             candidate = read_json(map_path)
             if "passages" in candidate and "source" in candidate:
                 document = source_document(map_path)
+                maps.append(map_path)
             elif path.suffix.lower() == ".json":
                 raise ValueError("Supply normalized source maps, not raw OCR JSON")
             elif "contents" in candidate and "imginfo" in candidate:
@@ -68,6 +70,10 @@ def prepare(files, *, root, unit, first_block=1, last_block=None):
         if document:
             source = document['passages'][stop]
             next_anchor['source_ref'] = {'file': relative_path(map_path, root), 'passage': source['id'], 'revision': source['revision']}
+    if screen_cache is not None and maps:
+        from source_screen import require_clear
+
+        require_clear(dict.fromkeys(maps), screen_cache)
     return {"schema_version": 1, "unit": unit, "passages": passages, 'next_anchor': next_anchor}
 
 
@@ -244,6 +250,7 @@ def main():
     prep.add_argument("--unit", required=True, help="Stable text unit ID from the project inventory")
     prep.add_argument("--first-block", type=positive_int, default=1)
     prep.add_argument("--last-block", type=positive_int)
+    prep.add_argument("--screen-cache", type=Path, help="Require cleared screening for image-backed source maps")
     prep.add_argument("files", nargs="+", type=Path, help="UTF-8 text files in their verified reading order")
     commit = commands.add_parser("commit", help="Check source coverage and stage a portable batch")
     commit.add_argument("ledger", type=Path)
@@ -256,7 +263,7 @@ def main():
             if ledger_path in {file.resolve() for file in args.files}:
                 raise ValueError("The ledger path is also a source file")
             ledger = prepare(args.files, root=ledger_path.parent, unit=args.unit,
-                             first_block=args.first_block, last_block=args.last_block)
+                             first_block=args.first_block, last_block=args.last_block, screen_cache=args.screen_cache)
             save_once(ledger_path, ledger)
             sys.stdout.reconfigure(encoding="utf-8")
             print(preview(ledger))

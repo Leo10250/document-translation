@@ -14,8 +14,10 @@ Preserve an existing project's validated contract when resuming it. Confirm its 
 
 Use `scripts/translation_batch.py` for a scene or text unit with normalized source maps or accessible UTF-8 source files. Supply them in verified reading order. Resolve source-map paths from an OCR report relative to that report. The helper also recognizes a normalized TXT projection's adjacent source-map JSON; native OCR TXT/JSON is not translation input. Resolve flagged source lines before preparing them, or select a verified subset using `--first-block` and `--last-block`.
 
+For OCR-backed units, clear the [source screening](ingest-and-ocr.md#targeted-evidence-and-persistent-review) and record independent spot-checks before drafting. Pass the project screening cache so `prepare` checks every supplied source map before writing the ledger, including pages used only in part. This check uses cached results without loading OCR models. Accessible UTF-8 text and existing workflows can use `prepare` directly.
+
 ```text
-python -B <skill-dir>/scripts/translation_batch.py prepare <ledger.json> --unit chapter-1 <first-source-map.json> <second-source-map.json>
+python -B <skill-dir>/scripts/translation_batch.py prepare <ledger.json> --unit chapter-1 --screen-cache <screen-cache> <first-source-map.json> <second-source-map.json>
 python -B <skill-dir>/scripts/translation_batch.py commit <ledger.json> <translation.txt> <reviewed-batch.json>
 ```
 

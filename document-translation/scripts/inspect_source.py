@@ -102,8 +102,9 @@ def check_evidence(document, image, line_id=None, bounds=None):
     return record
 
 
-def review_line(path, line_id, *, after=None, decision="included", reason, image):
-    return review_lines(path, [{'id': line_id, 'after': after, 'decision': decision, 'reason': reason}], image=image)
+def review_line(path, line_id, *, after=None, decision="included", reason, image, expected_text=None):
+    return review_lines(path, [{'id': line_id, 'after': after, 'decision': decision, 'reason': reason,
+                               'expected_text': expected_text}], image=image)
 
 
 def review_lines(path, decisions, *, image):
@@ -116,18 +117,21 @@ def review_lines(path, decisions, *, image):
     document = checked_source(path)
     for decision in decisions:
         store_line_review(document, decision['id'], after=decision.get('after'),
-                          decision=decision.get('decision', 'included'), reason=decision['reason'], image=image, root=path.parent)
+                          decision=decision.get('decision', 'included'), reason=decision['reason'], image=image,
+                          root=path.parent, expected_text=decision.get('expected_text'))
     updated = refresh(document)
     save_source(path, updated)
     return updated
 
 
-def store_line_review(document, line_id, *, after, decision, reason, image, root):
+def store_line_review(document, line_id, *, after, decision, reason, image, root, expected_text=None):
     if not reason.strip() or decision not in ("included", "excluded"):
         raise ValueError("A reviewed disposition and reason are required")
     line = next((line for line in document["lines"] if line["id"] == line_id), None)
     if not line:
         raise ValueError("Unknown source line")
+    if expected_text is not None and line["text"] != expected_text:
+        raise ValueError(f"Current text does not match the expected text for {line_id}; reopen the current source")
     if decision == "excluded" and not line["bbox"]:
         check_evidence(document, image, bounds=document["source"]["crop_box"])
     else:
@@ -151,8 +155,9 @@ def review_page(path, *, kind, reason, image):
         raise ValueError("Use an explicit blank/illustration classification and review reason")
     if document["passages"]:
         raise ValueError("Resolve recognized lines before accepting an empty non-text page")
-    check_evidence(document, image, bounds=document["source"]["crop_box"])
+    evidence_record = check_evidence(document, image, bounds=document["source"]["crop_box"])
     document["page_review"] = {"kind": kind, "reason": reason, "evidence": relative_path(image, path.parent),
+                               "evidence_sha256": evidence_record["evidence_sha256"],
                                "pixel_digest": document["source"]["pixel_digest"], "raw_key": document["raw_key"]}
     updated = refresh(document)
     save_source(path, updated)
@@ -282,6 +287,10 @@ def main():
     show.add_argument("--output", type=Path)
     check = commands.add_parser("status")
     check.add_argument("source", type=Path)
+    screening = commands.add_parser("screen", help="Find source regions to verify before translating")
+    screening.add_argument("sources", type=Path, nargs="+")
+    screening.add_argument("--cache", type=Path, required=True, help="Project-owned screening cache directory")
+    screening.add_argument("--check", action="store_true", help="Check cached results and reviews without OCR")
     contacts = commands.add_parser("contact-sheets", help="Overview for missed artwork; not transcription evidence")
     contacts.add_argument("source", type=Path, help="Capture index")
     contacts.add_argument("output", type=Path)
@@ -290,6 +299,7 @@ def main():
     correct.add_argument("source", type=Path)
     correct.add_argument("id")
     correct.add_argument("--text")
+    correct.add_argument("--expect-text", help="Require the exact current text from the screening queue")
     correct.add_argument("--decision", choices=("included", "excluded"), default="included")
     correct.add_argument("--reason", required=True)
     correct.add_argument("--evidence", type=Path, required=True)
@@ -317,10 +327,17 @@ def main():
     order.add_argument('--evidence', type=Path, required=True)
     group = commands.add_parser('review-lines', help='Atomic explicit decisions for 1–32 viewed lines')
     group.add_argument('source', type=Path)
-    group.add_argument('decisions', type=Path, help='JSON object with a decisions array: id, reason, optional after/decision')
+    group.add_argument('decisions', type=Path,
+                       help='JSON object with a decisions array: id, reason, optional after/decision/expected_text')
     group.add_argument('--evidence', type=Path, required=True)
     args = parser.parse_args()
     try:
+        if args.command == "screen":
+            from source_screen import screen
+
+            result = screen(args.sources, args.cache, cached_only=args.check)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return int(args.check and not result["summary"]["ready"])
         source = args.source.resolve()
         if args.command == "show":
             if args.context < 0:
@@ -342,7 +359,8 @@ def main():
             result = evidence(source, ids=ids, text=args.text, output=args.output, context=args.context,
                               full_page=args.full_page, full_image=args.full_image)
         elif args.command == "correct":
-            doc = review_line(source, args.id, after=args.text, decision=args.decision, reason=args.reason, image=args.evidence.resolve())
+            doc = review_line(source, args.id, after=args.text, decision=args.decision, reason=args.reason,
+                              image=args.evidence.resolve(), expected_text=args.expect_text)
             result = {"page": doc["page_id"], "coverage": doc["coverage"], "reviewed": args.id}
         elif args.command == "figure":
             result = review_figure(source, args.id, bounds=args.bbox, reason=args.reason, image=args.evidence.resolve(), reject=args.reject)
@@ -366,4 +384,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -17,7 +17,7 @@ Install OCR in an isolated Python environment: `python -m pip install ndlocr-lit
 
 The agent normally reads numbered normalized text. Native TXT/JSON/XML and original images remain local evidence; scripts handle source lookup, line coverage, illustration crops, and cache reuse. Evidence-bound text/order reviews survive normalization rebuilds. New source inventory bindings reconcile accepted references with all known passages and artwork. Legacy project manifests remain usable and explicitly unbound. Native reader checks prefer the optional SumatraPDF CLI (3.7+ builds with console support), separately from EPUB conformance and visual inspection.
 
-See [validation results and known limits](VALIDATION.md). Long-column splitting remains opt-in recovery: it helped selected failures but worsened the broader held-out sample. Confidence values describe detection, not transcription accuracy.
+See [validation results and known limits](VALIDATION.md). Before translating regular vertical prose, use the source screen to find short columns and narrow repetition warnings with a cached split read. Split readings are review candidates. Confidence values describe detection, not transcription accuracy.
 
 Run the synthetic regressions:
 
