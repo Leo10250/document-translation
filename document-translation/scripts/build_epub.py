@@ -134,6 +134,7 @@ def build(manifest, output, *, allow_partial):
     require(not project.source_issues, "Source review required before export: " + str(project.source_issues))
     require(not any(i.get('blocking') for i in project.scope_issues),
             'Source inventory integrity review required before export: ' + str(project.scope_issues))
+    require(not project.fidelity_issues, "Fidelity review required before export: " + "; ".join(project.fidelity_issues))
     require(project.sections, "No reviewed sections to export")
     require(project.complete or allow_partial, "Checkpoint incomplete. Use --allow-partial for a preview.")
     output = output.resolve()

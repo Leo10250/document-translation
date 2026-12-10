@@ -4,14 +4,16 @@ Use reviewed source units in their verified order. Preserve chapter and part tit
 
 For new projects use Japanese source language and the chosen Chinese writing convention, such as `zh-Hans` or `zh-Hant`, with localized navigation labels. Preserve existing compatible manifests rather than forcing migration. Keep source maps and original captures referenced by new tracked batches: stale or missing source revisions block export until affected translations are reviewed. A partial-export flag does not override stale-source checks.
 
+For screenshot-backed translation, use the separately published [fidelity-reviewed manifest](fidelity-review.md). With `document.fidelity_review_required` set to `true`, every exported text batch needs a current review receipt, including batches that needed no changes. The same check applies to partial EPUBs.
+
 ## Optional helpers
 
-The scripts use Python 3.10+ and its standard library. Pass the actual manifest path from any working directory.
+The scripts use Python 3.10+ and its standard library. Pass the actual manifest path from any working directory. The example uses the published fidelity-reviewed manifest for a screenshot-backed project.
 
 ```text
-python <skill-dir>/scripts/validate.py <project-dir>/manifest.json
-python <skill-dir>/scripts/build_epub.py <project-dir>/manifest.json <output-dir>/book.epub
-python <skill-dir>/scripts/validate.py <project-dir>/manifest.json --epub <output-dir>/book.epub --require-complete
+python <skill-dir>/scripts/validate.py <project-dir>/manifest.reviewed.json
+python <skill-dir>/scripts/build_epub.py <project-dir>/manifest.reviewed.json <output-dir>/book.epub
+python <skill-dir>/scripts/validate.py <project-dir>/manifest.reviewed.json --epub <output-dir>/book.epub --require-complete
 ```
 
 For a preview, use `--allow-partial` on the build command and give the output a distinct name. A partial build identifies the last accepted source locator in the EPUB. The builder stages and verifies the EPUB before replacing the destination. The verifier checks declared coverage, then compares packaged text, order, figures, and navigation with the reviewed files. When validating a prior preview after the project has advanced, use the manifest snapshot from that preview.

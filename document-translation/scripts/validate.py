@@ -11,6 +11,7 @@ import sys
 from xml.etree import ElementTree as ET
 from zipfile import BadZipFile, ZIP_STORED, ZipFile
 
+from source_files import digest, file_digest
 from source_text import reference_issue
 
 
@@ -144,10 +145,12 @@ class Project:
     source_issues: list[dict] = field(default_factory=list)
     scope_issues: list[dict] = field(default_factory=list)
     source_scope: str = 'legacy-unbound'
+    fidelity_issues: list[str] = field(default_factory=list)
 
     @property
     def complete(self):
-        return self.document["inventory_complete"] and self.reviewed == len(self.units) and not self.source_issues and not self.scope_issues
+        return (self.document["inventory_complete"] and self.reviewed == len(self.units)
+                and not (self.source_issues or self.scope_issues or self.fidelity_issues))
 
     @property
     def last_locator(self):
@@ -174,6 +177,8 @@ class Project:
             "source_review_required": self.source_issues,
             'source_scope': self.source_scope,
             'source_scope_issues': self.scope_issues,
+            **({'fidelity_review_issues': self.fidelity_issues}
+               if self.document.get('fidelity_review_required') else {}),
         }
 
 
@@ -193,6 +198,7 @@ def parse_document(raw):
         "toc_label": "Contents",
         "partial_label": "Partial translation",
         "inventory_complete": False,
+        "fidelity_review_required": False,
         **document,
     }
     require(document["direction"] in ("ltr", "rtl"), "document.direction must be ltr or rtl")
@@ -203,6 +209,7 @@ def parse_document(raw):
     for key in ("toc_label", "partial_label"):
         label(document, key, "document")
     require(type(document["inventory_complete"]) is bool, "inventory_complete must be a boolean")
+    require(type(document["fidelity_review_required"]) is bool, "fidelity_review_required must be a boolean")
     return document
 
 
@@ -280,6 +287,19 @@ def verify_blocks(reviewed, unit, expected_figures):
     return blocks
 
 
+def verify_review_receipt(root, entry, batch_data, receipt):
+    batch = entry['id']
+    require(isinstance(receipt, dict), f'{batch}: invalid published review receipt reference')
+    path = project_path(root, label(receipt, 'file', batch))
+    require(file_digest(path) == receipt.get('sha256'), f'{batch}: published review checkpoint changed')
+    record = read_object(path)
+    require(record.get('batch') == batch and record.get('result') == entry['path']
+            and record.get('result_digest') == digest(batch_data)
+            and record.get('checked') and record.get('screenshots'),
+            f'{batch}: published review checkpoint changed')
+    return path
+
+
 def read_project(manifest):
     manifest = manifest.resolve()
     raw = read_object(manifest)
@@ -296,6 +316,10 @@ def read_project(manifest):
     reviewed_count = 0
     source_issues, source_cache = [], {}
     accepted_batches = []
+    fidelity_issues = []
+    review_required = document['fidelity_review_required']
+    receipts = raw.get('fidelity_review', {}) if review_required else {}
+    require(isinstance(receipts, dict), 'fidelity_review must be an object')
     for entry in array(raw, "batches", "manifest"):
         require(isinstance(entry, dict), "Each batch must be an object")
         key = ident(entry, "id", "batch")
@@ -317,6 +341,7 @@ def read_project(manifest):
         accepted_batches.append((path, batch_data))
         records = array(batch_data, "units", str(path))
         require(records, f"A reviewed batch must contain at least one unit: {key}")
+        contains_text = False
         for record in records:
             require(isinstance(record, dict), f"Invalid unit in batch: {key}")
             actual = ident(record, "id", key)
@@ -326,6 +351,7 @@ def read_project(manifest):
                     f"Coverage gap, duplicate, or out-of-order unit: expected {expected.id}, found {actual}")
             figures = by_unit.get(expected.id, {})
             section.blocks.extend(verify_blocks(record, expected, figures))
+            contains_text |= expected.kind == "text"
             for number, block in enumerate(record["blocks"], 1):
                 for reference in block.get("source_refs", []):
                     require(isinstance(reference, dict) and isinstance(reference.get("file"), str),
@@ -337,6 +363,14 @@ def read_project(manifest):
                                               "source": reference, "reason": issue})
             used_figures.update(figures)
             reviewed_count += 1
+        if review_required and contains_text:
+            if key in receipts:
+                try:
+                    files.add(verify_review_receipt(manifest.parent, entry, batch_data, receipts[key]))
+                except (OSError, ValueError) as exc:
+                    fidelity_issues.append(f'{key}: {exc}')
+            else:
+                fidelity_issues.append(f'{key}: published fidelity review missing')
         for group in batch_data.get("coverage", {}).get("groups", []):
             if "skip" in group:
                 for reference in group.get("source_refs", []):
@@ -357,7 +391,7 @@ def read_project(manifest):
             scope_issues = [{'reason': f'Source inventory unavailable: {exc}', 'blocking': True}]
         source_scope = 'incomplete' if scope_issues else 'complete'
     return Project(document, units, reviewed_count, [section for section in sections if section.blocks],
-                   used_figures, files, source_issues, scope_issues, source_scope)
+                   used_figures, files, source_issues, scope_issues, source_scope, fidelity_issues)
 
 
 def verify_section(node, section, project, *, preview_last):
@@ -403,6 +437,7 @@ def verify_section(node, section, project, *, preview_last):
 
 def verify_epub(path, project):
     require(not project.source_issues, "Source review required before EPUB validation")
+    require(not project.fidelity_issues, "Fidelity review required before EPUB validation: " + "; ".join(project.fidelity_issues))
     require(project.sections, "The checkpoint has no reviewed content")
     with ZipFile(path) as archive:
         entries = archive.infolist()

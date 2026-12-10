@@ -1,4 +1,4 @@
-"""Exercise opt-in review against native and source-linked synthetic fixtures."""
+"""Exercise screenshot-backed review against native and source-linked synthetic fixtures."""
 
 from copy import deepcopy
 from pathlib import Path
@@ -8,11 +8,12 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'document-translation' / 'scripts'))
 from ndl_fixtures import native
+from build_epub import build
 import fidelity_review as review
 from source_files import file_digest, read_json, save_json
 from source_text import parse_source, raw_outputs, refresh
 from translation_batch import batch_marker, checked_batch, prepare, rebase_batch
-from validate import read_project
+from validate import read_project, verify_epub
 
 
 class FidelityReviewTests(unittest.TestCase):
@@ -80,16 +81,52 @@ class FidelityReviewTests(unittest.TestCase):
         }
         save_json(path, refresh(document))
 
-    def test_raw_packet_freezes_native_text_and_uses_exact_anchors(self):
-        self.correct_source()
-        self.image.unlink()  # Drafting has no screenshot dependency.
-        packet = review.raw_packet(self.maps, first='p00001-l0001', last='p00002-l0001')
-        self.assertEqual([c['text'] for c in packet['columns']],
-                         ['柱が割れていた。', '風は静かだった。', '柱が割れていた。'])
-        self.assertEqual(packet['next_anchor'], 'p00002-l0002')
-        self.assertNotIn('image', str(packet))
-        with self.assertRaisesRegex(ValueError, 'does not exist'):
-            review.raw_packet(self.maps, first='p00001-l9999')
+    def test_epub_requires_published_reviews_for_every_exported_text_batch(self):
+        manifest = read_json(self.manifest)
+        manifest['document']['fidelity_review_required'] = True
+        save_json(self.manifest, manifest)
+        epub = self.root / 'book.epub'
+        self.assertFalse(read_project(self.manifest).complete)
+        for allow_partial in (False, True):
+            with self.assertRaisesRegex(ValueError, 'b1: published fidelity review missing'):
+                build(self.manifest, epub, allow_partial=allow_partial)
+        self.assertFalse(epub.exists())
+
+        first, _, decision = self.prepare()
+        review.stage(self.manifest, first, decision)
+        review.publish(self.manifest, self.output, [first])
+        with self.assertRaisesRegex(ValueError, 'b2: published fidelity review missing'):
+            build(self.output, epub, allow_partial=True)
+
+        second, _, decision = self.prepare('b2', self.output)
+        review.stage(self.output, second, decision)
+        done = self.root / 'done.json'
+        review.publish(self.output, done, [second])
+        self.assertTrue(build(done, epub, allow_partial=False).complete)
+        original_epub = epub.read_bytes()
+        (first / 'review.json').write_text('{}', encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, 'published review checkpoint changed'):
+            build(done, epub, allow_partial=False)
+        with self.assertRaisesRegex(ValueError, 'published review checkpoint changed'):
+            verify_epub(epub, read_project(done))
+        self.assertEqual(epub.read_bytes(), original_epub)
+
+    def test_supplement_only_batch_requires_explicit_original_pages(self):
+        source = self.root / 'supplement.txt'
+        source.write_text('木が折れた。', encoding='utf-8')
+        ledger = prepare([source], root=self.root, unit='u1')
+        batch = checked_batch(ledger, batch_marker(ledger) + '\n[001]\n树折断了。', root=self.root)
+        save_json(self.batch_paths[0], rebase_batch(batch, self.root, self.batch_paths[0].parent))
+        path = self.root / 'review' / 'supplement'
+        with self.assertRaisesRegex(ValueError, 'original screenshot references'):
+            review.prepare(self.manifest, 'b1', path)
+        review.prepare(self.manifest, 'b1', path, source_pages=self.maps)
+        packet = read_json(path / 'source.json')
+        self.assertEqual([page['id'] for page in packet['pages']], [p.stem for p in self.maps])
+        self.assertIn(self.image.name, packet['dependencies'])
+        decision = {'packet': packet['id'], 'checked': ['u1:1'],
+                    'screenshots': [p.stem for p in self.maps], 'unresolved': []}
+        self.assertEqual(review.stage(self.manifest, path, decision)['result'], 'reviewed/1.json')
 
     def test_source_refresh_and_minimal_edit_publish_without_mutating_baseline(self):
         original_manifest = self.manifest.read_bytes()

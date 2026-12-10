@@ -54,7 +54,7 @@ For precise evidence lookup, use `inspect_source.py show <ledger.json> --block 0
 
 ## Portable manifest, version 1
 
-Use UTF-8 JSON for these optional helpers. Save paths relative to the manifest directory using forward slashes. All listed batch files represent reviewed, accepted work.
+Use UTF-8 JSON for these optional helpers. Save paths relative to the manifest directory using forward slashes. Listed batch files have passed source and coverage checks. For screenshot-backed projects they are draft checkpoints until [fidelity review](fidelity-review.md) is published. Set `document.fidelity_review_required` to `true` for these projects.
 
 ```json
 {
@@ -130,4 +130,4 @@ Newly extracted artwork retains an `image_sha256` binding, so changing a shared 
 
 ## Review language and layout
 
-Preserve meaning, chronology, register, point of view, ambiguity, and the author's intentional breaks. Adapt phrasing and paragraphing for the requested Chinese convention while preserving every proposition. For routine language review, read the accepted Japanese and Chinese, check source locators and batch joins, and verify artwork anchors within the prose. Revisit the original for a specific unresolved source question. Report verified scope, unresolved source issues and delivery status.
+Preserve meaning, chronology, register, point of view, ambiguity, and the author's intentional breaks. Adapt phrasing and paragraphing for the requested Chinese convention while preserving every proposition. For screenshot-backed translation, complete the [source-first fidelity review](fidelity-review.md) and publish the reviewed checkpoint before delivery. Verify source locators, batch joins, and artwork anchors. For accessible text without screenshots, check the Chinese against the Japanese text. Report verified scope, unresolved source issues and delivery status.

@@ -1,4 +1,4 @@
-"""Package, stage and publish an optional screenshot-backed fidelity review."""
+"""Package, stage and publish screenshot-backed fidelity review."""
 
 from __future__ import annotations
 
@@ -7,35 +7,10 @@ import json
 import math
 from pathlib import Path
 
-from source_files import digest, file_digest, identifier, read_json, save_atomic
-from source_text import raw_outputs, reference_issue, source_document
+from source_files import digest, file_digest, read_json, save_atomic
+from source_text import reference_issue, source_document
 from translation_batch import paragraphs, save_once
-from validate import project_path, read_project
-
-
-def raw_packet(files, *, first=None, last=None, context=None):
-    """Use the native OCR stream without opening images or using corrected text."""
-    columns = []
-    inputs = []
-    for path in files:
-        mapping = read_json(path)
-        page_id = identifier(mapping['page_id'])
-        if any(item['page'] == page_id for item in inputs):
-            raise ValueError(f'Duplicate raw page {page_id}')
-        stem = path.parent / mapping['raw']
-        page, _, hashes = raw_outputs(stem)
-        inputs.append({'page': page_id, 'sha256': hashes})
-        columns.extend({'id': f'{page_id}-l{i:04}', 'text': line.get('STRING', '')}
-                       for i, line in enumerate(page.iter('LINE'), 1))
-    ids = [line['id'] for line in columns]
-    if not ids or any(anchor is not None and anchor not in ids for anchor in (first, last)):
-        raise ValueError('The requested raw source anchor does not exist')
-    start = ids.index(first) if first is not None else 0
-    stop = ids.index(last) + 1 if last is not None else len(ids)
-    if start >= stop:
-        raise ValueError('The raw end anchor precedes the start anchor')
-    return {'schema_version': 1, 'context': context or {}, 'inputs': inputs,
-            'columns': columns[start:stop], 'next_anchor': ids[stop] if stop < len(ids) else None}
+from validate import project_path, read_project, verify_review_receipt
 
 
 def batch_path(root, entry):
@@ -60,7 +35,7 @@ def anchor(data):
     return refs[0] if refs else None
 
 
-def prepare(manifest, batch, directory, *, context=None):
+def prepare(manifest, batch, directory, *, context=None, source_pages=()):
     root = manifest.parent
     entries = read_json(manifest)['batches']
     index = next((i for i, entry in enumerate(entries) if entry['id'] == batch), None)
@@ -73,6 +48,29 @@ def prepare(manifest, batch, directory, *, context=None):
     if not blocks:
         raise ValueError('Select a batch containing source-linked prose')
     pages, dependencies, cache = {}, {path: file_digest(path)}, {}
+
+    def include_page(file):
+        if file not in pages:
+            doc = source_document(file)
+            source = doc['source']
+            image = Path(source['image'])
+            image.relative_to(root)
+            if image not in dependencies:
+                dependencies[image] = file_digest(image)
+            if dependencies[image] != source['image_sha256']:
+                raise ValueError(f'{doc["page_id"]}: original screenshot changed')
+            if file not in dependencies:
+                dependencies[file] = file_digest(file)
+            cache['image', image] = dependencies[image]
+            cache['map', file] = doc
+            pages[file] = {'id': doc['page_id'], 'map': file.relative_to(root).as_posix(),
+                           'image': image.relative_to(root).as_posix(), 'crop_box': source['crop_box'],
+                           'sha256': source['image_sha256'],
+                           'raw': [{k: line[k] for k in ('id', 'raw_text', 'status')} for line in doc['lines']]}
+        return cache['map', file]
+
+    for file in source_pages:
+        include_page(project_path(root, file.resolve().relative_to(root).as_posix()))
     sources = {}
     groups = {**blocks, **skips}
     order = {digest(row['source_ref']): i for i, row in enumerate(baseline.get('coverage', {}).get('locations', []))
@@ -90,22 +88,9 @@ def prepare(manifest, batch, directory, *, context=None):
             if file not in dependencies:
                 dependencies[file] = file_digest(file)
             if 'passage' in ref:
-                if file not in pages:
-                    doc = source_document(file)
-                    source = doc['source']
-                    image = Path(source['image'])
-                    image.relative_to(root)
-                    if image not in dependencies:
-                        dependencies[image] = file_digest(image)
-                    cache['image', image] = dependencies[image]
-                    cache['map', file] = doc
-                    if dependencies[image] != source['image_sha256']:
-                        raise ValueError(f'{doc["page_id"]}: original screenshot changed')
-                    pages[file] = {'id': doc['page_id'], 'map': file.relative_to(root).as_posix(),
-                                   'image': image.relative_to(root).as_posix(), 'crop_box': source['crop_box'],
-                                   'sha256': source['image_sha256'],
-                                   'raw': [{k: line[k] for k in ('id', 'raw_text', 'status')} for line in doc['lines']]}
-                doc = cache['map', file]
+                if source_pages and file not in pages:
+                    raise ValueError('--source-page must include every linked screenshot in reading order')
+                doc = include_page(file)
                 passage = next((p for p in doc['passages'] if p['id'] == ref['passage']), None)
                 if passage is None:
                     raise ValueError(f'{ref["passage"]} disappeared. Reconcile with a new numbered ledger.')
@@ -123,7 +108,7 @@ def prepare(manifest, batch, directory, *, context=None):
                 raise ValueError(f'{key}: {issue}')
             sources[key].append({'ref': current, 'text': text})
     if not pages:
-        raise ValueError('The optional visual review requires original screenshot references')
+        raise ValueError('Fidelity review requires original screenshot references')
     neighboring_source, neighboring_target = {}, {}
     for offset, label, neighbor in ((-1, 'before', -1), (1, 'after', 0)):
         i = index + offset
@@ -257,12 +242,8 @@ def status(manifest, section, *, start=None):
             return {'section': section, 'next_batch': entry['id'],
                     'accepted': entry['path'],
                     'first_anchor': anchor(read_json(batch_path(manifest.parent, entry)))}
-        path = project_path(manifest.parent, receipt['file'])
-        record = read_json(path)
         accepted = read_json(batch_path(manifest.parent, entry))
-        if (file_digest(path) != receipt['sha256'] or record['result'] != entry['path']
-                or record['result_digest'] != digest(accepted)):
-            raise ValueError(f'{entry["id"]}: published review checkpoint changed')
+        verify_review_receipt(manifest.parent, entry, accepted, receipt)
     return {'section': section, 'next_batch': None, 'first_anchor': None}
 
 
@@ -297,7 +278,7 @@ def publish(manifest, output, directories):
         project = read_project(candidate)
         full_inventory = project.document['inventory_complete'] and project.reviewed == len(project.units)
         if (project.source_issues or any(i['blocking'] for i in project.scope_issues)
-                or (full_inventory and not project.complete)):
+                or (full_inventory and project.scope_issues)):
             raise ValueError(f'Cannot publish review: {project.checkpoint()}')
 
     if output.exists():
@@ -312,12 +293,6 @@ def publish(manifest, output, directories):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    raw = commands.add_parser('raw', help='Freeze native OCR only for an unaccepted draft')
-    raw.add_argument('output', type=Path)
-    raw.add_argument('maps', type=Path, nargs='+')
-    raw.add_argument('--first')
-    raw.add_argument('--last')
-    raw.add_argument('--context', type=Path)
     for command in ('prepare', 'stage', 'publish', 'status'):
         sub = commands.add_parser(command)
         sub.add_argument('manifest', type=lambda value: Path(value).resolve())
@@ -325,6 +300,8 @@ def main():
             if command == 'prepare':
                 sub.add_argument('batch')
                 sub.add_argument('--context', type=Path)
+                sub.add_argument('--source-page', type=Path, action='append', default=[],
+                                 help='Supply the complete ordered map list when a supplement adds a page')
             sub.add_argument('packet', type=lambda value: Path(value).resolve())
             if command == 'stage':
                 sub.add_argument('decision', type=Path)
@@ -336,14 +313,11 @@ def main():
             sub.add_argument('--from-batch')
     args = parser.parse_args()
     try:
-        if args.command == 'raw':
-            context = read_json(args.context) if args.context else None
-            save_once(args.output, raw_packet(args.maps, first=args.first, last=args.last, context=context))
-            result = {'raw_packet': str(args.output)}
-        elif args.command == 'prepare':
+        if args.command == 'prepare':
             args.packet.relative_to(args.manifest.parent)
             context = read_json(args.context) if args.context else None
-            result = {'packet': prepare(args.manifest, args.batch, args.packet, context=context)}
+            result = {'packet': prepare(args.manifest, args.batch, args.packet, context=context,
+                                        source_pages=args.source_page)}
         elif args.command == 'stage':
             args.packet.relative_to(args.manifest.parent)
             receipt = stage(args.manifest, args.packet, read_json(args.decision))
