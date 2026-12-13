@@ -52,7 +52,9 @@ class FidelityReviewTests(unittest.TestCase):
             batches.append({'id': f'b{i}', 'section': 'chapter', 'title': '章',
                             'path': path.relative_to(self.root).as_posix()})
         self.manifest = self.root / 'manifest.json'
-        save_json(self.manifest, {'schema_version': 1,
+        save_json(self.root / 'editorial.json', {'schema_version': 1, 'glossary': {'entries': []},
+                  'punctuation': {'ordinary_dialogue': ['「', '」']}})
+        save_json(self.manifest, {'schema_version': 1, 'editorial_profile': 'editorial.json',
                   'document': {'id': 'fixture', 'title': '书', 'source_language': 'ja',
                                'target_language': 'zh-Hans', 'inventory_complete': True},
                   'units': units, 'batches': batches,

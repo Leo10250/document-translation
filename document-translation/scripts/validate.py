@@ -11,6 +11,7 @@ import sys
 from xml.etree import ElementTree as ET
 from zipfile import BadZipFile, ZIP_STORED, ZipFile
 
+from editorial import check_editorial
 from source_files import digest, file_digest
 from source_text import reference_issue
 
@@ -146,11 +147,16 @@ class Project:
     scope_issues: list[dict] = field(default_factory=list)
     source_scope: str = 'legacy-unbound'
     fidelity_issues: list[str] = field(default_factory=list)
+    editorial_issues: list[dict] = field(default_factory=list)
 
     @property
     def complete(self):
         return (self.document["inventory_complete"] and self.reviewed == len(self.units)
-                and not (self.source_issues or self.scope_issues or self.fidelity_issues))
+                and not (self.source_issues or self.scope_issues or self.fidelity_issues or self.editorial_blocked))
+
+    @property
+    def editorial_blocked(self):
+        return any(issue['blocking'] for issue in self.editorial_issues)
 
     @property
     def last_locator(self):
@@ -179,6 +185,7 @@ class Project:
             'source_scope_issues': self.scope_issues,
             **({'fidelity_review_issues': self.fidelity_issues}
                if self.document.get('fidelity_review_required') else {}),
+            'editorial_issues': self.editorial_issues,
         }
 
 
@@ -390,8 +397,16 @@ def read_project(manifest):
         except (OSError, ValueError, KeyError, TypeError) as exc:
             scope_issues = [{'reason': f'Source inventory unavailable: {exc}', 'blocking': True}]
         source_scope = 'incomplete' if scope_issues else 'complete'
+    if 'editorial_profile' in raw:
+        profile = project_path(manifest.parent, label(raw, 'editorial_profile', 'manifest'))
+        files.add(profile)
+        editorial_issues = check_editorial(read_object(profile), ((s.id, s.blocks) for s in sections))
+    else:
+        editorial_issues = [{'code': 'missing_editorial_profile', 'blocking': True,
+                             'reason': 'Add an editorial_profile path to the project manifest.'}]
     return Project(document, units, reviewed_count, [section for section in sections if section.blocks],
-                   used_figures, files, source_issues, scope_issues, source_scope, fidelity_issues)
+                   used_figures, files, source_issues, scope_issues, source_scope, fidelity_issues,
+                   editorial_issues)
 
 
 def verify_section(node, section, project, *, preview_last):
@@ -435,9 +450,15 @@ def verify_section(node, section, project, *, preview_last):
     require(position == len(children), f"Unexpected content in {section.id}")
 
 
+def verify_editorial(project):
+    blocking = [issue for issue in project.editorial_issues if issue['blocking']]
+    require(not blocking, f"Resolve blocking glossary or punctuation findings: {blocking}")
+
+
 def verify_epub(path, project):
     require(not project.source_issues, "Source review required before EPUB validation")
     require(not project.fidelity_issues, "Fidelity review required before EPUB validation: " + "; ".join(project.fidelity_issues))
+    verify_editorial(project)
     require(project.sections, "The checkpoint has no reviewed content")
     with ZipFile(path) as archive:
         entries = archive.infolist()
@@ -503,6 +524,7 @@ def main():
             checkpoint["epub_verified"] = True
         print(json.dumps(checkpoint, ensure_ascii=True, indent=2))
         require(not project.source_issues, "Source review required; accepted translations were retained")
+        verify_editorial(project)
         require(not any(i.get('blocking') for i in project.scope_issues), 'Source inventory integrity review required')
     except (BadZipFile, ET.ParseError, KeyError, OSError, ValueError) as exc:
         parser.exit(1, f"Validation failed: {exc}\n")

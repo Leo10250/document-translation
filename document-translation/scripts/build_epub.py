@@ -11,7 +11,7 @@ from uuid import NAMESPACE_URL, uuid5
 from xml.etree import ElementTree as ET
 from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 
-from validate import read_project, require, verify_epub
+from validate import read_project, require, verify_editorial, verify_epub
 
 
 CONTAINER = """<?xml version="1.0" encoding="UTF-8"?>
@@ -135,6 +135,7 @@ def build(manifest, output, *, allow_partial):
     require(not any(i.get('blocking') for i in project.scope_issues),
             'Source inventory integrity review required before export: ' + str(project.scope_issues))
     require(not project.fidelity_issues, "Fidelity review required before export: " + "; ".join(project.fidelity_issues))
+    verify_editorial(project)
     require(project.sections, "No reviewed sections to export")
     require(project.complete or allow_partial, "Checkpoint incomplete. Use --allow-partial for a preview.")
     output = output.resolve()

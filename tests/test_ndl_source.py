@@ -42,6 +42,8 @@ class NDLSourceTests(unittest.TestCase):
             {"id": "p00012", "image": self.image.name, "crop": [0.5, 0, 1, 1]},
             {"id": "p00013", "image": self.image.name, "crop": [0, 0, 0.5, 1]},
         ]})
+        save_json(self.root / "editorial.json", {"schema_version": 1, "glossary": {"entries": []},
+                  "punctuation": {"ordinary_dialogue": ["「", "」"]}})
         self.output = self.root / "ocr"
         self.imports = self.root / "native"
         self.lines = [{"text": "静かな朝だった。", "box": [70, 10, 85, 100], "order": 0},
@@ -63,7 +65,8 @@ class NDLSourceTests(unittest.TestCase):
         translation_batch.rebase_batch(batch, self.root, batch_path.parent)
         save_json(batch_path, batch)
         manifest = self.root / "manifest.json"
-        save_json(manifest, {"schema_version": 1, "document": {"id": "test", "title": "测试",
+        save_json(manifest, {"schema_version": 1, "editorial_profile": "editorial.json",
+                  "document": {"id": "test", "title": "测试",
                   "source_language": "ja", "target_language": "zh-Hans", "inventory_complete": True},
                   "units": [{"id": "u01", "kind": "text", "locator": "p12"}],
                   "batches": [{"id": "b01", "section": "c01", "title": "第一章", "path": "reviewed/01.json"}]})
@@ -484,7 +487,7 @@ class NDLSourceTests(unittest.TestCase):
         _, _, manifest = self.project()
         moved = self.root / "moved"
         moved.mkdir()
-        for name in ("ocr", "reviewed", "spread.png", "manifest.json"):
+        for name in ("ocr", "reviewed", "spread.png", "manifest.json", "editorial.json"):
             shutil.move(str(self.root / name), str(moved / name))
         self.assertTrue(validate.read_project(moved / manifest.name).complete)
 
@@ -642,7 +645,8 @@ class NDLSourceTests(unittest.TestCase):
         batch = self.root / "reviewed" / "01.json"
         cli("translation_batch.py", "commit", ledger, draft, batch)
         manifest = self.root / "manifest.json"
-        save_json(manifest, {"schema_version": 1, "document": {"id": "cli-test", "title": "测试",
+        save_json(manifest, {"schema_version": 1, "editorial_profile": "editorial.json",
+                  "document": {"id": "cli-test", "title": "测试",
                   "source_language": "ja", "target_language": "zh-Hans", "inventory_complete": True},
                   "units": [{"id": "u01", "kind": "text", "locator": "p12"}],
                   "batches": [{"id": "b01", "section": "c01", "title": "第一章", "path": "reviewed/01.json"}]})

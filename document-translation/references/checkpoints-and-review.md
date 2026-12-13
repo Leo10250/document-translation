@@ -59,6 +59,7 @@ Use UTF-8 JSON for these optional helpers. Save paths relative to the manifest d
 ```json
 {
   "schema_version": 1,
+  "editorial_profile": "editorial.json",
   "document": {
     "id": "river-notes",
     "title": "河流笔记",
@@ -131,3 +132,36 @@ Newly extracted artwork retains an `image_sha256` binding, so changing a shared 
 ## Review language and layout
 
 Preserve meaning, chronology, register, point of view, ambiguity, and the author's intentional breaks. Adapt phrasing and paragraphing for the requested Chinese convention while preserving every proposition. For screenshot-backed translation, complete the [source-first fidelity review](fidelity-review.md) and publish the reviewed checkpoint before delivery. Verify source locators, batch joins, and artwork anchors. For accessible text without screenshots, check the Chinese against the Japanese text. Report verified scope, unresolved source issues and delivery status.
+
+## Glossary and punctuation checks
+
+Set the manifest's required top-level `"editorial_profile": "editorial.json"` to a project-relative file before drafting. Keep the same profile through handoffs. Use the series' licensed Chinese edition and anchored source passages to confirm spellings. Record the reference when approving a rendering. Carry provisional choices forward with their evidence until the concept is clear. Automated validation uses this saved profile.
+
+```json
+{
+  "schema_version": 1,
+  "glossary": {
+    "entries": [
+      {
+        "source": "ティナーシャ",
+        "target": "缇娜夏",
+        "status": "verified",
+        "forbidden": ["蒂娜夏"],
+        "evidence": "Licensed series edition and first appearance"
+      }
+    ]
+  },
+  "punctuation": {
+    "ordinary_dialogue": ["「", "」"],
+    "special_dialogue": ["『", "』"],
+    "paired_marks": [["（", "）"], ["《", "》"]],
+    "forbidden_marks": ["“", "”", "‘", "’"],
+    "terminal_before_close": ["、"],
+    "allow_quotes_across_paragraphs": true
+  }
+}
+```
+
+`validate.py` reports aligned glossary findings and punctuation locations under `editorial_issues`. A missing required verified rendering, a forbidden verified variant, or a configured punctuation violation blocks export, including partial EPUBs. Provisional findings can be reconciled without blocking. Each term can specify `source_aliases`, `allowed` renderings and `require_target: false` when a rendering may legitimately be implicit. A glossary exception is limited to an exact source and target block. Put the finding's `source` and `block_digest` plus a specific `reason` in `glossary.exceptions`. Any content edit invalidates that exception automatically. Approved spellings and quote marks are checked without automatically rewriting the translation.
+
+Run the checks on the draft manifest before publishing fidelity receipts. Fix source-grounded problems through the normal batch or review commands. If a published target changes later, obtain an updated receipt for the affected batch. A valid profile contains a glossary entries array and configured punctuation marks. An empty entries array is appropriate when the project has no terms to track. For an older manifest, add the profile path to a working copy and keep its accepted batch files. A missing profile blocks validation and EPUB delivery, including previews.
