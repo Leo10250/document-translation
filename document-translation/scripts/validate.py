@@ -12,6 +12,7 @@ from xml.etree import ElementTree as ET
 from zipfile import BadZipFile, ZIP_STORED, ZipFile
 
 from editorial import check_editorial
+from review_checks import read_packet, text_blocks, verify_coverage, verify_reviewed_sources
 from source_files import digest, file_digest
 from source_text import reference_issue
 
@@ -301,13 +302,62 @@ def verify_review_receipt(root, entry, batch_data, receipt):
     require(file_digest(path) == receipt.get('sha256'), f'{batch}: published review checkpoint changed')
     record = read_object(path)
     require(record.get('batch') == batch and record.get('result') == entry['path']
-            and record.get('result_digest') == digest(batch_data)
-            and record.get('checked') and record.get('screenshots'),
+            and record.get('result_digest') == digest(batch_data),
             f'{batch}: published review checkpoint changed')
-    return path
+    packet_path = project_path(root, path.with_name('source.json').relative_to(root).as_posix())
+    packet = read_packet(packet_path)
+    base = packet.get('accepted')
+    dependencies = packet.get('dependencies')
+    require(packet['id'] == record.get('packet') and packet.get('batch') == batch
+            and isinstance(base, str) and base == record.get('base')
+            and isinstance(dependencies, dict) and base in dependencies
+            and dependencies[base] == record.get('base_hash'),
+            f'{batch}: review receipt does not match the prepared packet')
+    verify_coverage(packet, record)
+    verify_reviewed_sources(packet, batch_data)
+    return path, packet_path, packet
 
 
-def read_project(manifest):
+def batch_source_issues(entry, batch_data, path, cache, *, files=None):
+    """Find stale translated and skipped references using a shared source cache."""
+    issues = []
+
+    def check(reference, location):
+        issue = reference_issue(reference, path.parent, cache)
+        if issue:
+            issues.append({**location, "status": "review_required", "source": reference, "reason": issue})
+
+    for record in batch_data['units']:
+        for number, block in enumerate(record['blocks'], 1):
+            for reference in block.get('source_refs', []):
+                require(isinstance(reference, dict) and isinstance(reference.get('file'), str),
+                        f"Invalid source revision reference in {record['id']} block {number}")
+                if files is not None:
+                    files.add((path.parent / reference['file']).resolve())
+                check(reference, {"unit": record['id'], "block": number})
+    for group in batch_data.get('coverage', {}).get('groups', []):
+        if 'skip' in group:
+            for reference in group.get('source_refs', []):
+                check(reference, {"batch": entry['id'], "skipped": group['first']})
+    return issues
+
+
+def review_image_issue(root, packet, cache):
+    """Check reviewed images, including those referenced only by a supplement."""
+    for page in packet['pages']:
+        try:
+            image = project_path(root, page['image'])
+            key = ('image', image)
+            if key not in cache:
+                cache[key] = file_digest(image)
+            if cache[key] != page['sha256']:
+                return f"{page['id']}: reviewed screenshot changed"
+        except (OSError, ValueError) as exc:
+            return f"{page['id']}: reviewed screenshot unavailable: {exc}"
+    return None
+
+
+def read_project(manifest, *, strict_receipts=False):
     manifest = manifest.resolve()
     raw = read_object(manifest)
     require(type(raw.get("schema_version")) is int and raw["schema_version"] == 1,
@@ -325,7 +375,7 @@ def read_project(manifest):
     accepted_batches = []
     fidelity_issues = []
     review_required = document['fidelity_review_required']
-    receipts = raw.get('fidelity_review', {}) if review_required else {}
+    receipts = raw.get('fidelity_review', {}) if review_required or strict_receipts else {}
     require(isinstance(receipts, dict), 'fidelity_review must be an object')
     for entry in array(raw, "batches", "manifest"):
         require(isinstance(entry, dict), "Each batch must be an object")
@@ -348,7 +398,6 @@ def read_project(manifest):
         accepted_batches.append((path, batch_data))
         records = array(batch_data, "units", str(path))
         require(records, f"A reviewed batch must contain at least one unit: {key}")
-        contains_text = False
         for record in records:
             require(isinstance(record, dict), f"Invalid unit in batch: {key}")
             actual = ident(record, "id", key)
@@ -358,32 +407,24 @@ def read_project(manifest):
                     f"Coverage gap, duplicate, or out-of-order unit: expected {expected.id}, found {actual}")
             figures = by_unit.get(expected.id, {})
             section.blocks.extend(verify_blocks(record, expected, figures))
-            contains_text |= expected.kind == "text"
-            for number, block in enumerate(record["blocks"], 1):
-                for reference in block.get("source_refs", []):
-                    require(isinstance(reference, dict) and isinstance(reference.get("file"), str),
-                            f"Invalid source revision reference in {actual} block {number}")
-                    files.add((path.parent / reference["file"]).resolve())
-                    issue = reference_issue(reference, path.parent, source_cache)
-                    if issue:
-                        source_issues.append({"unit": actual, "block": number, "status": "review_required",
-                                              "source": reference, "reason": issue})
             used_figures.update(figures)
             reviewed_count += 1
-        if review_required and contains_text:
+        source_issues.extend(batch_source_issues(entry, batch_data, path, source_cache, files=files))
+        if text_blocks(batch_data):
             if key in receipts:
                 try:
-                    files.add(verify_review_receipt(manifest.parent, entry, batch_data, receipts[key]))
-                except (OSError, ValueError) as exc:
+                    receipt_path, packet_path, packet = verify_review_receipt(manifest.parent, entry, batch_data,
+                                                                            receipts[key])
+                    files.update((receipt_path, packet_path))
+                    image_issue = review_image_issue(manifest.parent, packet, source_cache)
+                    if image_issue:
+                        source_issues.append({"batch": key, "status": "review_required", "reason": image_issue})
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    if strict_receipts:
+                        raise ValueError(f'{key}: invalid published review: {exc}') from exc
                     fidelity_issues.append(f'{key}: {exc}')
-            else:
+            elif review_required:
                 fidelity_issues.append(f'{key}: published fidelity review missing')
-        for group in batch_data.get("coverage", {}).get("groups", []):
-            if "skip" in group:
-                for reference in group.get("source_refs", []):
-                    issue = reference_issue(reference, path.parent, source_cache)
-                    if issue:
-                        source_issues.append({"batch": key, "skipped": group["first"], "status": "review_required", "reason": issue})
     files.update(figure.path for figures in by_unit.values() for figure in figures.values())
     for section in sections:
         if not section.show_heading:

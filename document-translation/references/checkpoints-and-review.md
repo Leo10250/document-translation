@@ -54,7 +54,7 @@ For precise evidence lookup, use `inspect_source.py show <ledger.json> --block 0
 
 ## Portable manifest, version 1
 
-Use UTF-8 JSON for these optional helpers. Save paths relative to the manifest directory using forward slashes. Listed batch files have passed source and coverage checks. For screenshot-backed projects they are draft checkpoints until [fidelity review](fidelity-review.md) is published. Set `document.fidelity_review_required` to `true` for these projects.
+Use UTF-8 JSON for these optional helpers. Save paths relative to the manifest directory using forward slashes. Listed batch files have passed source and coverage checks. For screenshot-backed projects they are draft checkpoints until [fidelity review](fidelity-review.md) is published. Set `document.fidelity_review_required` to `true` for these projects. Keep each published receipt and its prepared `source.json` together in the project.
 
 ```json
 {

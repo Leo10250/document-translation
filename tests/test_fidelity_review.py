@@ -1,6 +1,8 @@
 """Exercise screenshot-backed review against native and source-linked synthetic fixtures."""
 
 from copy import deepcopy
+import json
+import subprocess
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -8,6 +10,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'document-translation' / 'scripts'))
 from ndl_fixtures import native
+from test_workflow import PNG
 from build_epub import build
 import fidelity_review as review
 from source_files import file_digest, read_json, save_json
@@ -61,18 +64,19 @@ class FidelityReviewTests(unittest.TestCase):
                   'source_inventory': {'index': index.name, 'maps': [m.name for m in self.maps], 'complete': True}})
         self.output = self.root / 'reviewed-manifest.json'
 
-    def prepare(self, batch='b1', manifest=None):
-        path = self.root / 'review' / batch
-        review.prepare(manifest or self.manifest, batch, path, context={'volume': '风声是贯穿意象。'})
+    def prepare(self, batch='b1', manifest=None, *, folder=None, source_pages=()):
+        path = self.root / 'review' / (folder or batch)
+        review.prepare(manifest or self.manifest, batch, path, context={'volume': '风声是贯穿意象。'},
+                       source_pages=source_pages)
         packet = read_json(path / 'source.json')
-        decision = {'packet': packet['id'], 'checked': list(packet['sources']),
+        decision = {'packet': packet['id'], 'checked': packet['group_order'],
                     'screenshots': [p['id'] for p in packet['pages']], 'unresolved': [], 'edits': []}
         return path, packet, decision
 
-    def correct_source(self):
+    def correct_source(self, *, line_index=0):
         path = self.maps[0]
         document = read_json(path)
-        line = document['lines'][0]
+        line = document['lines'][line_index]
         evidence = self.root / 'source-crop.png'
         evidence.write_bytes(b'fixture evidence')
         document['reviews'][line['id']] = {
@@ -197,6 +201,172 @@ class FidelityReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'already exists'):
             review.publish(self.manifest, self.output, [path])
         self.assertEqual(self.output.read_text(encoding='utf-8'), '{}')
+
+    def enable_required_review(self):
+        manifest = read_json(self.manifest)
+        manifest['document']['fidelity_review_required'] = True
+        save_json(self.manifest, manifest)
+
+    def test_stage_binds_the_entire_draft_and_rejects_old_packets(self):
+        path, packet, decision = self.prepare()
+        draft_path = path / 'draft.json'
+        original = read_json(draft_path)
+        changes = {
+            'targets': original['targets'] | {'u1:1': ['不是同一份译文。']},
+            'neighbors': {'after': ['改写相邻段落。']},
+            'id': 'another packet',
+        }
+        for key, value in changes.items():
+            with self.subTest(key=key):
+                save_json(draft_path, original | {key: value})
+                with self.assertRaisesRegex(ValueError, 'Prepared draft changed'):
+                    review.stage(self.manifest, path, decision)
+                self.assertFalse((path / 'review.json').exists())
+                self.assertEqual(list(self.batch_paths[0].parent.glob('*-fidelity-*.json')), [])
+        draft_path.unlink()
+        with self.assertRaisesRegex(ValueError, 'Cannot read the prepared draft'):
+            review.stage(self.manifest, path, decision)
+        draft_path.write_text(json.dumps(original, sort_keys=True), encoding='utf-8')
+        source_path = path / 'source.json'
+        save_json(source_path, packet | {'schema_version': 1})
+        with self.assertRaisesRegex(ValueError, 'Unsupported fidelity packet version'):
+            review.stage(self.manifest, path, decision)
+        source_path.write_text(json.dumps(packet, sort_keys=True), encoding='utf-8')
+        self.assertEqual(review.stage(self.manifest, path, decision)['result'], 'reviewed/1.json')
+
+    def test_publish_rejects_inexact_coverage_before_writing_a_manifest(self):
+        first, _, decision = self.prepare()
+        review.stage(self.manifest, first, decision)
+        second, _, decision = self.prepare('b2', source_pages=self.maps)
+        receipt = review.stage(self.manifest, second, decision)
+        receipt_path = second / 'review.json'
+        for key in ('checked', 'screenshots'):
+            values = receipt[key]
+            for replacement in ([], values[:1], values[::-1], values + values, values + ['unexpected']):
+                with self.subTest(key=key, replacement=replacement):
+                    save_json(receipt_path, receipt | {key: replacement})
+                    with self.assertRaisesRegex(ValueError, 'every packet group and screenshot'):
+                        review.publish(self.manifest, self.output, [first, second])
+                    self.assertFalse(self.output.exists())
+
+    def test_export_and_later_publication_reject_truncated_published_receipt_even_with_new_hash(self):
+        self.enable_required_review()
+        first, _, decision = self.prepare()
+        receipt = review.stage(self.manifest, first, decision)
+        second, _, decision = self.prepare('b2')
+        review.stage(self.manifest, second, decision)
+        review.publish(self.manifest, self.output, [first, second])
+        epub_path = self.root / 'book.epub'
+        self.assertTrue(build(self.output, epub_path, allow_partial=False).complete)
+        before = epub_path.read_bytes()
+        receipt_path = first / 'review.json'
+        save_json(receipt_path, receipt | {'checked': receipt['checked'][:1]})
+        manifest = read_json(self.output)
+        manifest['fidelity_review']['b1']['sha256'] = file_digest(receipt_path)
+        save_json(self.output, manifest)
+        for partial in (False, True):
+            with self.assertRaisesRegex(ValueError, 'every packet group and screenshot'):
+                build(self.output, epub_path, allow_partial=partial)
+        with self.assertRaisesRegex(ValueError, 'every packet group and screenshot'):
+            verify_epub(epub_path, read_project(self.output))
+        successor = self.root / 'successor.json'
+        with self.assertRaisesRegex(ValueError, 'every packet group and screenshot'):
+            review.publish(self.output, successor, [second])
+        self.assertFalse(successor.exists())
+        self.assertEqual(epub_path.read_bytes(), before)
+
+    def add_nontext_batches(self):
+        manifest = read_json(self.manifest)
+        manifest['document']['fidelity_review_required'] = True
+        # This fixture tests manifest unit kinds independently of the source-inventory artwork audit.
+        del manifest['source_inventory']
+        figure = self.root / 'figure.png'
+        figure.write_bytes(PNG)
+        manifest['figures'] = [{'id': 'art', 'unit': 'illustration', 'path': figure.name, 'alt': '插图'}]
+        for position, kind in ((0, 'blank'), (2, 'illustration')):
+            path = self.root / f'{kind}.json'
+            blocks = [{'figure': 'art'}] if kind == 'illustration' else []
+            save_json(path, {'units': [{'id': kind, 'blocks': blocks}]})
+            manifest['units'].insert(position, {'id': kind, 'kind': kind, 'locator': kind})
+            manifest['batches'].insert(position, {'id': kind, 'section': 'chapter', 'title': '章', 'path': path.name})
+        save_json(self.manifest, manifest)
+
+    def test_status_and_publish_skip_blank_and_illustration_batches(self):
+        self.add_nontext_batches()
+        self.assertEqual(review.status(self.manifest, 'chapter')['next_batch'], 'b1')
+        self.assertEqual(review.status(self.manifest, 'chapter', start='illustration')['next_batch'], 'b2')
+        first, _, decision = self.prepare()
+        review.stage(self.manifest, first, decision)
+        second, _, decision = self.prepare('b2')
+        review.stage(self.manifest, second, decision)
+        for directories in ([second, first], [first, first]):
+            with self.assertRaisesRegex(ValueError, 'consecutive text review packets'):
+                review.publish(self.manifest, self.output, directories)
+        self.assertIsNone(review.publish(self.manifest, self.output, [first, second])['next_batch'])
+        self.assertIsNone(review.status(self.output, 'chapter', start='blank')['next_batch'])
+        self.assertTrue(read_project(self.output).complete)
+
+    def test_status_returns_the_first_changed_source_including_skipped_groups(self):
+        self.enable_required_review()
+        ledger = prepare([self.maps[0]], root=self.root, unit='u1')
+        response = batch_marker(ledger) + '\n[001]\n柱子裂开。\n[002]\n!skip Decorative text'
+        batch = checked_batch(ledger, response, root=self.root)
+        save_json(self.batch_paths[0], rebase_batch(batch, self.root, self.batch_paths[0].parent))
+        first, _, decision = self.prepare()
+        review.stage(self.manifest, first, decision)
+        second, _, decision = self.prepare('b2')
+        review.stage(self.manifest, second, decision)
+        review.publish(self.manifest, self.output, [first, second])
+        self.correct_source(line_index=1)
+        status = review.status(self.output, 'chapter')
+        self.assertEqual(status['next_batch'], 'b1')
+        self.assertEqual(status['first_anchor']['passage'], 'p00001-l0002')
+        self.assertEqual(status['reason'], 'source_changed')
+        self.assertIsNone(review.status(self.output, 'chapter', start='b2')['next_batch'])
+        with self.assertRaisesRegex(ValueError, 'Source review required'):
+            build(self.output, self.root / 'blocked.epub', allow_partial=True)
+        fresh, _, decision = self.prepare(manifest=self.output, folder='b1-corrected')
+        review.stage(self.output, fresh, decision)
+        done = self.root / 'corrected.json'
+        self.assertIsNone(review.publish(self.output, done, [fresh])['next_batch'])
+        self.assertTrue(read_project(done).complete)
+
+    def test_cli_review_publish_and_epub_round_trip(self):
+        self.add_nontext_batches()
+        scripts = Path(review.__file__).parent
+
+        def cli(script, *args):
+            result = subprocess.run([sys.executable, '-B', str(scripts / script), *map(str, args)],
+                                    cwd=self.root, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout if script == 'build_epub.py' else json.loads(result.stdout)
+
+        current = self.manifest
+        for batch, unit in (('b1', 'u1'), ('b2', 'u2')):
+            path = self.root / 'cli' / batch
+            receipt = cli('fidelity_review.py', 'prepare', current, batch, path)
+            packet = read_json(path / 'source.json')
+            decision = {'packet': receipt['packet'], 'checked': packet['group_order'],
+                        'screenshots': [page['id'] for page in packet['pages']], 'unresolved': []}
+            if batch == 'b1':
+                decision['edits'] = [{'block': f'{unit}:1', 'paragraph': 1, 'before': '断成了两截',
+                                      'after': '裂开了', 'reason': 'The source gives no piece count'}]
+            save_json(path / 'decision.json', decision)
+            cli('fidelity_review.py', 'stage', current, path, path / 'decision.json')
+            successor = self.root / f'{batch}-cli.json'
+            cli('fidelity_review.py', 'publish', current, successor, path)
+            current = successor
+        self.assertIsNone(cli('fidelity_review.py', 'status', current, 'chapter')['next_batch'])
+        epub = self.root / 'cli.epub'
+        cli('build_epub.py', current, epub)
+        self.assertTrue(cli('validate.py', current, '--epub', epub)['epub_verified'])
+        original = epub.read_bytes()
+        self.correct_source()
+        status = cli('fidelity_review.py', 'status', current, 'chapter')
+        self.assertEqual((status['next_batch'], status['reason']), ('b1', 'source_changed'))
+        with self.assertRaisesRegex(ValueError, 'Source review required'):
+            build(current, epub, allow_partial=True)
+        self.assertEqual(epub.read_bytes(), original)
 
     def test_telemetry_rejects_double_counted_reasoning(self):
         with self.assertRaisesRegex(ValueError, 'included in output'):

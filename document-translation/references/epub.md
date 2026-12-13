@@ -4,7 +4,7 @@ Use reviewed source units in their verified order. Preserve chapter and part tit
 
 For new projects use Japanese source language and the chosen Chinese writing convention, such as `zh-Hans` or `zh-Hant`, with localized navigation labels. Use the project’s [editorial profile](checkpoints-and-review.md#glossary-and-punctuation-checks). Add its path to a working copy of an older manifest before export. Keep source maps and original captures referenced by new tracked batches: stale or missing source revisions block export until affected translations are reviewed. A partial-export flag does not override stale-source checks.
 
-For screenshot-backed translation, use the separately published [fidelity-reviewed manifest](fidelity-review.md). With `document.fidelity_review_required` set to `true`, every exported text batch needs a current review receipt, including batches that needed no changes. The same check applies to partial EPUBs. Both full and partial EPUBs also require resolution of blocking editorial findings.
+For screenshot-backed translation, use the separately published [fidelity-reviewed manifest](fidelity-review.md). With `document.fidelity_review_required` set to `true`, every exported text batch needs a current review receipt, including batches that needed no changes. Keep each receipt beside its prepared `source.json` so export can validate that every source group and screenshot was recorded. The same check applies to partial EPUBs. Both full and partial EPUBs also require resolution of blocking editorial findings.
 
 ## Optional helpers
 

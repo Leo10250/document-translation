@@ -7,24 +7,17 @@ import json
 import math
 from pathlib import Path
 
+from review_checks import (PACKET_VERSION, payload, read_packet, review_groups, skipped_groups,
+                           text_blocks, verify_coverage, verify_reviewed_sources)
 from source_files import digest, file_digest, read_json, save_atomic
 from source_text import reference_issue, source_document
 from translation_batch import paragraphs, save_once
-from validate import project_path, read_project, verify_review_receipt
+from validate import (batch_source_issues, project_path, read_project, review_image_issue,
+                      verify_review_receipt)
 
 
 def batch_path(root, entry):
     return project_path(root, entry['path'])
-
-
-def text_blocks(data):
-    return {f'{unit["id"]}:{i}': block for unit in data['units']
-            for i, block in enumerate(unit['blocks'], 1) if 'target' in block}
-
-
-def skipped_groups(data):
-    return {f'skip:{i}': group for i, group in enumerate(data.get('coverage', {}).get('groups', []), 1)
-            if 'skip' in group}
 
 
 def anchor(data):
@@ -72,7 +65,7 @@ def prepare(manifest, batch, directory, *, context=None, source_pages=()):
     for file in source_pages:
         include_page(project_path(root, file.resolve().relative_to(root).as_posix()))
     sources = {}
-    groups = {**blocks, **skips}
+    groups = review_groups(baseline)
     order = {digest(row['source_ref']): i for i, row in enumerate(baseline.get('coverage', {}).get('locations', []))
              if 'source_ref' in row}
     ordered_groups = sorted(groups, key=lambda key: min(
@@ -109,6 +102,8 @@ def prepare(manifest, batch, directory, *, context=None, source_pages=()):
             sources[key].append({'ref': current, 'text': text})
     if not pages:
         raise ValueError('Fidelity review requires original screenshot references')
+    if len({page['id'] for page in pages.values()}) != len(pages):
+        raise ValueError('Fidelity review requires unique screenshot page IDs')
     neighboring_source, neighboring_target = {}, {}
     for offset, label, neighbor in ((-1, 'before', -1), (1, 'after', 0)):
         i = index + offset
@@ -119,15 +114,15 @@ def prepare(manifest, batch, directory, *, context=None, source_pages=()):
                 dependencies[file] = file_digest(file)
                 neighboring_source[label] = adjacent[neighbor]['source'][-2:] if offset < 0 else adjacent[neighbor]['source'][:2]
                 neighboring_target[label] = adjacent[neighbor]['target'][-2:] if offset < 0 else adjacent[neighbor]['target'][:2]
-    packet = {'schema_version': 1, 'batch': batch, 'section': entry['section'], 'title': entry['title'],
+    draft = {'neighbors': neighboring_target, 'targets': {key: block['target'] for key, block in blocks.items()}}
+    packet = {'schema_version': PACKET_VERSION, 'draft_digest': digest(draft), 'group_order': ordered_groups, 'batch': batch, 'section': entry['section'], 'title': entry['title'],
               'accepted': entry['path'], 'context': context or {}, 'neighbors': neighboring_source,
               'pages': list(pages.values()), 'sources': sources,
               'skip_reasons': {key: block['skip'] for key, block in skips.items()},
               'dependencies': {p.relative_to(root).as_posix(): sha for p, sha in dependencies.items()}}
     packet['id'] = digest(packet)
     save_once(directory / 'source.json', packet)
-    save_once(directory / 'draft.json', {'id': packet['id'], 'neighbors': neighboring_target,
-                                        'targets': {key: block['target'] for key, block in blocks.items()}})
+    save_once(directory / 'draft.json', {'id': packet['id'], **draft})
     return packet['id']
 
 
@@ -155,8 +150,8 @@ def metrics(value):
 
 def stage(manifest, directory, decision):
     root = manifest.parent
-    packet = read_json(directory / 'source.json')
-    if packet['id'] != decision.get('packet') or packet['id'] != digest({k: v for k, v in packet.items() if k != 'id'}):
+    packet = read_packet(directory / 'source.json')
+    if packet['id'] != decision.get('packet'):
         raise ValueError('Review decision does not match the current source packet')
     entries = read_json(manifest)['batches']
     if not any(entry['id'] == packet['batch'] and entry['path'] == packet['accepted'] for entry in entries):
@@ -164,15 +159,22 @@ def stage(manifest, directory, decision):
     for name, sha in packet['dependencies'].items():
         if file_digest(project_path(root, name)) != sha:
             raise ValueError(f'{name} changed. Prepare a fresh packet and review affected passages.')
-    if (decision.get('checked') != list(packet['sources'])
-            or decision.get('screenshots') != [page['id'] for page in packet['pages']]):
-        raise ValueError('Confirm every packet group and screenshot in reading order')
+    verify_coverage(packet, decision)
+    try:
+        draft = read_json(directory / 'draft.json')
+    except (OSError, ValueError) as exc:
+        raise ValueError(f'{packet["batch"]}: Cannot read the prepared draft. Prepare a fresh packet.') from exc
+    if draft.get('id') != packet['id'] or digest(payload(draft)) != packet.get('draft_digest'):
+        raise ValueError(f'{packet["batch"]}: Prepared draft changed. Prepare a fresh packet and review it again.')
     if decision.get('unresolved') != []:
         raise ValueError('Resolve the review issues before staging')
     path = project_path(root, packet['accepted'])
     updated = read_json(path)
     baseline_digest = digest(updated)
-    blocks, skips = text_blocks(updated), skipped_groups(updated)
+    blocks = text_blocks(updated)
+    groups = review_groups(updated)
+    if draft.get('targets') != {key: block['target'] for key, block in blocks.items()}:
+        raise ValueError(f'{packet["batch"]}: Prepared targets differ from the accepted batch. Prepare a fresh packet.')
     records = []
     for edit in decision.get('edits', []):
         block = blocks[edit['block']]
@@ -198,7 +200,7 @@ def stage(manifest, directory, decision):
         if not block['target']:
             raise ValueError(f'{key}: to remove an entire block, reconcile the source grouping with the numbered ledger')
     revisions, source_updates = {}, []
-    for key, block in {**blocks, **skips}.items():
+    for key, block in groups.items():
         rows = packet['sources'][key]
         for index, (old, row) in enumerate(zip(block['source_refs'], rows)):
             revisions[digest(old)] = row['ref']
@@ -210,8 +212,10 @@ def stage(manifest, directory, decision):
         if key in blocks:
             block['source'] = [row['text'] for row in rows]
     for location in updated.get('coverage', {}).get('locations', []):
-        old = location['source_ref']
-        location['source_ref'] = revisions.get(digest(old), old)
+        if 'source_ref' in location:
+            old = location['source_ref']
+            location['source_ref'] = revisions.get(digest(old), old)
+    verify_reviewed_sources(packet, updated)
     result_digest = digest(updated)
     result = path.with_name(f'{path.stem}-fidelity-{result_digest[:16]}.json')
     receipt = {'packet': packet['id'], 'batch': packet['batch'], 'base': packet['accepted'],
@@ -236,14 +240,30 @@ def status(manifest, section, *, start=None):
     if start is not None:
         entries = entries[next(i for i, entry in enumerate(entries) if entry['id'] == start):]
     receipts = data.get('fidelity_review', {})
+    root = manifest.parent
+    cache = {}
     for entry in entries:
-        receipt = receipts.get(entry['id'])
-        if not receipt:
-            return {'section': section, 'next_batch': entry['id'],
-                    'accepted': entry['path'],
-                    'first_anchor': anchor(read_json(batch_path(manifest.parent, entry)))}
-        accepted = read_json(batch_path(manifest.parent, entry))
-        verify_review_receipt(manifest.parent, entry, accepted, receipt)
+        path = batch_path(root, entry)
+        accepted = read_json(path)
+        if not text_blocks(accepted):
+            continue
+        batch = entry['id']
+        pending = {'section': section, 'next_batch': batch, 'accepted': entry['path'],
+                   'first_anchor': anchor(accepted)}
+        if batch not in receipts:
+            return pending
+        _, _, packet = verify_review_receipt(root, entry, accepted, receipts[batch])
+        issues = batch_source_issues(entry, accepted, path, cache)
+        if issues:
+            order = {digest(row['source_ref']): i
+                     for i, row in enumerate(accepted.get('coverage', {}).get('locations', []))
+                     if 'source_ref' in row}
+            first = min(issues, key=lambda issue: order.get(digest(issue['source']), len(order)))
+            return pending | {'first_anchor': first['source'], 'reason': 'source_changed',
+                              'detail': first['reason']}
+        image_issue = review_image_issue(root, packet, cache)
+        if image_issue:
+            return pending | {'reason': 'source_changed', 'detail': image_issue}
     return {'section': section, 'next_batch': None, 'first_anchor': None}
 
 
@@ -265,21 +285,29 @@ def publish(manifest, output, directories):
             raise ValueError('Reviewed batch or staged result changed. Reopen the review checkpoint.')
         supplied.append((position, path, receipt))
     indexes = [position for position, _, _ in supplied]
-    if (not indexes or indexes != list(range(indexes[0], indexes[-1] + 1))
-            or len({entries[i]['section'] for i in indexes}) != 1):
-        raise ValueError('Publish consecutive review packets from one section in reading order')
+    if (not indexes or indexes != sorted(set(indexes))
+            or len({entry['section'] for entry in entries[indexes[0]:indexes[-1] + 1]}) != 1):
+        raise ValueError('Publish consecutive text review packets from one section in reading order')
+    eligible = [i for i in range(indexes[0], indexes[-1] + 1)
+                if text_blocks(read_json(batch_path(root, entries[i])))]
+    if indexes != eligible:
+        raise ValueError('Publish consecutive text review packets from one section in reading order')
     history = data.setdefault('fidelity_review', {})
     for position, path, receipt in supplied:
         entry = entries[position]
         entry['path'] = receipt['result']
         history[entry['id']] = {'file': path.relative_to(root).as_posix(), 'sha256': file_digest(path)}
 
+    resume = None
+
     def check(candidate):
-        project = read_project(candidate)
+        nonlocal resume
+        project = read_project(candidate, strict_receipts=True)
         full_inventory = project.document['inventory_complete'] and project.reviewed == len(project.units)
         if (project.source_issues or any(i['blocking'] for i in project.scope_issues)
                 or (full_inventory and project.scope_issues)):
             raise ValueError(f'Cannot publish review: {project.checkpoint()}')
+        resume = status(candidate, entries[indexes[-1]]['section'], start=entries[indexes[0]]['id'])
 
     if output.exists():
         if read_json(output) != data:
@@ -287,7 +315,7 @@ def publish(manifest, output, directories):
         check(output)
     else:
         save_atomic(output, (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode('utf-8'), check=check)
-    return status(output, entries[indexes[-1]]['section'], start=entries[indexes[0]]['id'])
+    return resume
 
 
 def main():
