@@ -2,16 +2,18 @@
 
 Use reviewed source units in their verified order. Preserve chapter and part titles, section breaks, and illustrations at their story anchors. Keep a spread together if it is one composition. Match the target's language and reading direction. Use captions outside images when appropriate. Leave reading text reflowable so the reader can change the font and screen size.
 
-For new projects use Japanese source language and the chosen Chinese writing convention, such as `zh-Hans` or `zh-Hant`, with localized navigation labels. Preserve existing compatible manifests rather than forcing migration. Keep source maps and original captures referenced by new tracked batches: stale or missing source revisions block export until affected translations are reviewed. A partial-export flag does not override stale-source checks.
+For new projects use Japanese source language and the chosen Chinese writing convention, such as `zh-Hans` or `zh-Hant`, with localized navigation labels. Use the project’s [editorial profile](checkpoints-and-review.md#glossary-and-punctuation-checks). Add its path to a working copy of an older manifest before export. Keep source maps and original captures referenced by new tracked batches: stale or missing source revisions block export until affected translations are reviewed. A partial-export flag does not override stale-source checks.
+
+For screenshot-backed translation, use the separately published [fidelity-reviewed manifest](fidelity-review.md). With `document.fidelity_review_required` set to `true`, every exported text batch needs a current review receipt, including batches that needed no changes. Keep each receipt beside its prepared `source.json` so export can validate that every source group and screenshot was recorded. The same check applies to partial EPUBs. Both full and partial EPUBs also require resolution of blocking editorial findings.
 
 ## Optional helpers
 
-The scripts use Python 3.10+ and its standard library. Pass the actual manifest path from any working directory.
+The scripts use Python 3.10+ and its standard library. Pass the actual manifest path from any working directory. The example uses the published fidelity-reviewed manifest for a screenshot-backed project.
 
 ```text
-python <skill-dir>/scripts/validate.py <project-dir>/manifest.json
-python <skill-dir>/scripts/build_epub.py <project-dir>/manifest.json <output-dir>/book.epub
-python <skill-dir>/scripts/validate.py <project-dir>/manifest.json --epub <output-dir>/book.epub --require-complete
+python <skill-dir>/scripts/validate.py <project-dir>/manifest.reviewed.json
+python <skill-dir>/scripts/build_epub.py <project-dir>/manifest.reviewed.json <output-dir>/book.epub
+python <skill-dir>/scripts/validate.py <project-dir>/manifest.reviewed.json --epub <output-dir>/book.epub --require-complete
 ```
 
 For a preview, use `--allow-partial` on the build command and give the output a distinct name. A partial build identifies the last accepted source locator in the EPUB. The builder stages and verifies the EPUB before replacing the destination. The verifier checks declared coverage, then compares packaged text, order, figures, and navigation with the reviewed files. When validating a prior preview after the project has advanced, use the manifest snapshot from that preview.

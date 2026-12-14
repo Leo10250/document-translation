@@ -43,6 +43,7 @@ class WorkflowTests(unittest.TestCase):
         self.second = [{"id": "u03", "blocks": [{"source": ["The rain stopped."], "target": ["توقف المطر."]}]}]
         self.manifest = {
             "schema_version": 1,
+            "editorial_profile": "editorial.json",
             "document": {
                 "id": "river-notes",
                 "title": "ملاحظات النهر",
@@ -70,6 +71,8 @@ class WorkflowTests(unittest.TestCase):
             ],
             "batches": [{"id": "b01", "section": "chapter-1", "title": "النهر", "path": "reviewed/b01.json"}],
         }
+        self.write_json("editorial.json", {"schema_version": 1, "glossary": {"entries": []},
+                                           "punctuation": {"ordinary_dialogue": ["«", "»"]}})
         self.write_json("reviewed/b01.json", {"units": self.first})
         self.write_manifest()
 

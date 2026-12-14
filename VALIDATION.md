@@ -1,6 +1,6 @@
 # Validation and known limits
 
-Verified on 2026-12-03 with NDLOCR-Lite 2.0.0 on CPU. Real-book inputs, references, model outputs and detailed development records remain outside this repository; they are not required to install the skill.
+Initial integration verification ran on 2026-12-03 with NDLOCR-Lite 2.0.0 on CPU. Real-book inputs, references, model outputs and detailed development records are kept outside this repository.
 
 ## Repeatable checks
 
@@ -9,9 +9,13 @@ python -B -m unittest discover -s tests -v
 git diff --check
 ```
 
-All 83 regression tests pass with Pillow installed. Image/capture test modules skip when Pillow is unavailable, so check the skip count. Tests use synthetic inputs and require no OCR weights, GPU, network, live reader or book material. The skill-creator scaffold validator also passes.
+The 2026-12-03 run passed 83 regression tests with Pillow installed. Image/capture test modules skip when Pillow is unavailable. Tests use synthetic inputs and require no OCR weights, GPU, network, live reader or book material.
+
+The Workflow E documentation check on 2026-12-06 passed all 91 tests in 10.669 seconds with Pillow 13.0.0 and zero skips. The skill-creator scaffold validator and `git diff --check` also passed.
 
 Coverage includes independent loading checks, pointer clearance, unnumbered identity review, failed saves, numbered resume integrity, bounded OCR batches, partial-output recovery, immutable raw results, cache invalidation, native imports, exact evidence coordinates, source corrections, reading-order replay, artwork recovery, source-inventory reconciliation, stale translation rejection, project relocation, atomic grouped reviews, EPUB content/art/link checks and optional reader discovery.
+
+The fidelity review regressions exercise draft integrity, exact receipt coverage, atomic publication, resume across illustration and blank batches, and reopening stale source references. The CLI test stages an edit, publishes two batches, builds and verifies an EPUB, then checks that a source correction prevents replacing it.
 
 ## Integration evidence
 
@@ -34,17 +38,33 @@ Native confidence is detector confidence, not a transcription-quality score. The
 
 ## Source screening replay, 2026-12-06
 
-On 327 archived logical prose pages, the implemented screen reproduced the exact 37-column queue across 35 pages after 44 same-engine split retries. It included all 20 documented clause-loss columns. Four additional pages had too few pitch samples and required an explicit layout fallback. The replay exposed the archived included lines before suppressing alerts with their existing visual decisions. A separate pass over the original reviewed maps reused all 20 known-case decisions. It kept 17 previously unconfirmed column alerts open.
+On 327 archived logical prose pages, the implemented screen reproduced the exact 37-column queue across 35 pages after 44 same-engine split retries. It included all 20 documented clause-loss columns. Ordinary structural warnings found none of those 20. Four additional pages had too few pitch samples and required an explicit layout fallback. The replay exposed the archived included lines before suppressing alerts with their existing visual decisions. A separate pass over the original reviewed maps reused all 20 known-case decisions. It kept 17 previously unconfirmed column alerts open.
 
 The local CPU replay took 26.11 seconds from an empty cache, including capture checks, recognition, and cache writes. Repeat screening took 1.92 seconds, and the cache-only clear check took 0.63 seconds. Both reused all 327 machine records without initializing a recognizer or retrying a crop. All 91 repository tests passed.
 
-These results measure detection of known clause losses and the size of a retrospective review queue. They leave whole-book character accuracy, natural missing-column recall, forward review effort, and token savings unmeasured. The archived screen missed the omitted `XX` identifier and a one-to-two quantity substitution. Retain independent spot-checks before relying on the screen for a different layout or fidelity requirement.
+These results measure detection of known clause losses and the size of a retrospective review queue. Whole-book character accuracy and natural missing-column recall remain unmeasured. The screen missed the omitted `XX` identifier. In the separate quantity example, the original OCR correctly read `一つ`, and historical review changed it to `二つ`. The print is the reference for adjudicating such discrepancies.
+
+In a five-page forward pilot, screen-guided transcription review initially took about 167 seconds versus 262 seconds for exhaustive review. It missed one character substitution and four dash differences. Recovery to match all 93 reference passages took at least 333 seconds and eight image reads, versus six reads for exhaustive review. The pilot included no naturally occurring severe clause deletion.
+
+## Integrated translation trials, 2026-12-06
+
+In one five-page comparison, reading original pages and ordered OCR together while drafting Chinese took 144.3 seconds, five image reads and 158,753 recorded tokens including cached input. The independent assessment identified no material issue in that output. Exhaustive OCR review followed by text translation took 466.0 seconds, six reads and 1,244,258 tokens. Screen-guided review with spot-checks followed by text translation took 312.4 seconds, five reads and 896,301 tokens. Those two outputs were jointly preferred. Replaying the integrated corrections through the source maps reproduced the 93 reference passages in 1.07 seconds.
+
+A 22-page chapter using cached OCR was accepted in five batches of 5/5/4/4/4 pages. The translator opened each original once across two sessions and accepted 455 known references in order, with one illustration at its narrative anchor. Active translator time to saved output was 7 min 29 s, with 807,552 recorded translator tokens including cached input. Preparation to chapter-data validation took 48 min 47 s, including a 38 min 58 s usage pause. Capture, first-time OCR and EPUB rendering were outside those measurements. Independent review covered 13 pages and all four joins, with 19 additional image opens and 1,264,114 evaluation tokens. It identified one material error in the translation of a correctly recognized time expression and no material join, speaker or terminology error.
+
+Use screening as guidance during the integrated reading. It caught consequential omissions in the long trial, and reading the originals also recovered unflagged errors. The short comparison measured processing savings on that chapter. The long trial demonstrated batching and recovery without a matched control or a comparison of reasoning efforts.
+
+## Workflow E smoke test, 2026-12-06
+
+The four-page authored fixture used imported native triplets. Advisory screening took about 0.25 seconds and reported four layout notices with no column retries. The translator opened four originals once each, recovered the missing negation and corrected reading order. Ordinary ledger preparation passed for the horizontal page while strict screening still required full-page clearance. A staged batch was recovered and published once, then the next batch resumed at the deferred line on the same page.
+
+The accepted Japanese matched all three withheld passages from page 2, and the EPUB preserved the negation in Chinese. Two batches covered four known source passages once, in order. The EPUB contained one chapter heading and navigation entry, with two illustrations at their anchors. Both reflowed pages were rendered and visually checked in SumatraPDF. Existing regressions separately confirmed the unresolved-structure gate and later source corrections blocking stale pending work and partial exports.
 
 ## Scope and remaining limits
 
-Source-inventory validation accounts for known OCR/manual passages and accepted artwork. It does not prove that every printed character was detected, that a declared terminal scope is correct, or that the translation is faithful. Preserve source-image review and representative quality pilots.
+Source-inventory validation accounts for known OCR/manual passages and accepted artwork. Confirm detection coverage, terminal scope and translation fidelity from the printed source. Use representative quality pilots when evaluating a workflow or calibrating a layout.
 
-The evidence covers limited typography/readers and agent-prepared references, not independent human certification or a measured review-time saving. The fresh real-source pilot is a selected excerpt, not a full-volume translation; unreadable decorative handwriting was preserved as artwork without invented transcription.
+The evidence covers limited typography and readers and uses agent-prepared references. The fresh real-source pilot used a selected excerpt and preserved unreadable decorative handwriting as artwork.
 
 CLI TOC output and packaged-link checks do not establish interactive link activation. The installed CLI exposes DPI but no font-size/viewport control; interactive contents activation and font-size reflow were not tested. Missing/unsupported CLI support leaves the exporter usable and must be reported as an unavailable native preview.
 
