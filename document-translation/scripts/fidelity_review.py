@@ -10,8 +10,8 @@ from pathlib import Path
 from review_checks import (PACKET_VERSION, payload, read_packet, review_groups, skipped_groups,
                            text_blocks, verify_coverage, verify_reviewed_sources)
 from source_files import digest, file_digest, read_json, save_atomic
-from source_text import reference_issue, source_document
-from translation_batch import paragraphs, save_once
+from source_text import paragraphs, reference_issue, source_document
+from translation_batch import save_once
 from validate import (batch_source_issues, project_path, read_project, review_image_issue,
                       verify_review_receipt)
 
@@ -30,7 +30,8 @@ def anchor(data):
 
 def prepare(manifest, batch, directory, *, context=None, source_pages=()):
     root = manifest.parent
-    entries = read_json(manifest)['batches']
+    manifest_data = read_json(manifest)
+    entries = manifest_data['batches']
     index = next((i for i, entry in enumerate(entries) if entry['id'] == batch), None)
     if index is None:
         raise ValueError(f'Unknown accepted batch {batch}')
@@ -64,6 +65,14 @@ def prepare(manifest, batch, directory, *, context=None, source_pages=()):
 
     for file in source_pages:
         include_page(project_path(root, file.resolve().relative_to(root).as_posix()))
+    linked_transcripts = {}
+    binding = manifest_data.get('source_inventory', {})
+    for name in binding.get('maps', []) if binding.get('supplements') else ():
+        map_path = project_path(root, name)
+        review = read_json(map_path).get('page_review', {})
+        if review.get('supplement'):
+            transcript = (map_path.parent / review['supplement']).resolve()
+            linked_transcripts.setdefault(transcript, []).append(map_path)
     sources = {}
     groups = review_groups(baseline)
     order = {digest(row['source_ref']): i for i, row in enumerate(baseline.get('coverage', {}).get('locations', []))
@@ -89,6 +98,11 @@ def prepare(manifest, batch, directory, *, context=None, source_pages=()):
                     raise ValueError(f'{ref["passage"]} disappeared. Reconcile with a new numbered ledger.')
                 current, text = {**ref, 'revision': passage['revision']}, passage['text']
             else:
+                for map_path in linked_transcripts.get(file, []):
+                    if not source_pages or map_path not in pages:
+                        raise ValueError('Supply the complete ordered --source-page list including the full-page transcript image')
+                    if any(issue.get('blocking') for issue in cache['map', map_path]['issues']):
+                        raise ValueError('Full-page transcript needs visual revalidation')
                 if ('text', file) not in cache:
                     cache['text', file] = paragraphs(file.read_text(encoding='utf-8-sig'))
                 texts = cache['text', file]
@@ -234,6 +248,10 @@ def stage(manifest, directory, decision):
 
 def status(manifest, section, *, start=None):
     data = read_json(manifest)
+    if data['document'].get('fidelity_review_required') is False:
+        project = read_project(manifest)
+        if project.document['fidelity_review_required']:
+            raise ValueError('Screenshot-backed projects require fidelity review. Set fidelity_review_required to true in the working manifest.')
     entries = [entry for entry in data['batches'] if entry['section'] == section]
     if not entries or (start is not None and start not in [entry['id'] for entry in entries]):
         raise ValueError('Unknown review section or start batch')
@@ -292,12 +310,15 @@ def publish(manifest, output, directories):
                 if text_blocks(read_json(batch_path(root, entries[i])))]
     if indexes != eligible:
         raise ValueError('Publish consecutive text review packets from one section in reading order')
+    data['document']['fidelity_review_required'] = True
     history = data.setdefault('fidelity_review', {})
     for position, path, receipt in supplied:
         entry = entries[position]
         entry['path'] = receipt['result']
         history[entry['id']] = {'file': path.relative_to(root).as_posix(), 'sha256': file_digest(path)}
 
+    baseline = read_project(manifest)
+    previous_editorial = {digest(issue) for issue in baseline.editorial_issues if issue["blocking"]}
     resume = None
 
     def check(candidate):
@@ -307,7 +328,13 @@ def publish(manifest, output, directories):
         if (project.source_issues or any(i['blocking'] for i in project.scope_issues)
                 or (full_inventory and project.scope_issues)):
             raise ValueError(f'Cannot publish review: {project.checkpoint()}')
+        blockers = [issue for issue in project.editorial_issues if issue["blocking"]]
+        introduced = [issue for issue in blockers if digest(issue) not in previous_editorial]
+        if introduced:
+            raise ValueError(f"Review introduces blocking editorial findings: {introduced}")
         resume = status(candidate, entries[indexes[-1]]['section'], start=entries[indexes[0]]['id'])
+        if blockers:
+            resume["editorial_issues"] = blockers
 
     if output.exists():
         if read_json(output) != data:

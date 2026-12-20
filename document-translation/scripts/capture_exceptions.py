@@ -9,9 +9,9 @@ from pathlib import Path
 import re
 
 from PIL import Image
-from capture_pages import fingerprint, read_profile, wait_for_frame, write_png
-from source_files import box, crop, digest, file_digest, identifier, indexed_pages, positive_int, read_json, save_json
-from source_text import area, intersection, relative_path
+from capture_pages import check_logical_crops, fingerprint, read_profile, wait_for_frame, write_png
+from source_files import crop, digest, file_digest, identifier, indexed_pages, positive_int, read_json, save_json
+from source_text import relative_path
 from translation_batch import save_once
 
 
@@ -89,8 +89,7 @@ def accept(pending_path, index_path, review, *, review_root=None):
             raise ValueError('Identical frames are ambiguous; independently verify distinct positions and explain blank/stalled-frame evidence')
         neighbors[side] = proof
     rows = review.get('pages')
-    if not isinstance(rows,list) or not 1 <= len(rows) <= 2:
-        raise ValueError('Explicitly identify one or two logical pages; never infer a kind from a missing label')
+    check_logical_crops(rows, record['profile'], record['frame_size'])
     index = read_json(index_path) if index_path.exists() else {'schema_version':1,'layout':record['profile']['layout']+'-exceptions',
                     'capture_exceptions':True,'profile_digest':record['profile_digest'],'frame_size':record['frame_size'],'pages':[]}
     if not index.get('capture_exceptions') or 'capture_run' in index:
@@ -117,15 +116,6 @@ def accept(pending_path, index_path, review, *, review_root=None):
         label = page['printed_label']
         if label is not None and (type(label) is not int or label < 1):
             raise ValueError('Printed labels must be positive integers or null')
-        region = box(page['crop'])
-        protected = [p['crop'] for p in record['profile']['pages']]
-        covered = sum(intersection(region,p) for p in protected)
-        if len(protected)==2:
-            overlap = [max(protected[0][0],protected[1][0]),max(protected[0][1],protected[1][1]),
-                       min(protected[0][2],protected[1][2]),min(protected[0][3],protected[1][3])]
-            covered -= intersection(region,overlap)
-        if covered < area(region)-1e-12:
-            raise ValueError('Reviewed page lies outside the staged protected source region')
         if record['observed_labels'] is not None and label not in record['observed_labels'] and not page.get('label_review_reason','').strip():
             raise ValueError('Explain the visually verified label recognition discrepancy')
         proof = {'pending_sha256':token,'image_sha256':record['image_sha256'],'reader_position':record['reader_position'],
@@ -134,7 +124,7 @@ def accept(pending_path, index_path, review, *, review_root=None):
                  'scope_start':review.get('scope_start'),'scope_end':review.get('scope_end'),
                  'identical_frames_reason':review.get('identical_frames_reason'),
                  'label_review_reason':page.get('label_review_reason')}
-        additions.append({'id':key,'kind':page['kind'],'image':relative_path(image,index_path.parent), 'crop':region,
+        additions.append({'id':key,'kind':page['kind'],'image':relative_path(image,index_path.parent), 'crop':page['crop'],
                           'printed_label':label,'capture_review':proof})
     prior = [p for p in index['pages'] if p.get('capture_review',{}).get('pending_sha256')==token]
     if prior:
@@ -143,8 +133,6 @@ def accept(pending_path, index_path, review, *, review_root=None):
         return index
     if ids & existing_ids:
         raise ValueError('Logical page ID already exists in this exception index')
-    if len(additions) == 2 and intersection(additions[0]['crop'], additions[1]['crop']) > 1e-12:
-        raise ValueError('Logical pages overlap; retain a complete composition as one page')
     if index['pages']:
         last = index['pages'][-1]['capture_review']['reader_position']
         if position(last)[0] >= current[0] or neighbors.get('before',{}).get('position') != last:

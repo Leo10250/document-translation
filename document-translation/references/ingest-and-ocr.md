@@ -38,7 +38,7 @@ python -B <skill-dir>/scripts/inspect_source.py status <ocr-directory>/ocr-resul
 
 Use the same --python environment when resuming. OCR defaults to sequential batches of 16 pages and a 600-second batch timeout, independent of the translator's working batch. Models load once per batch and inference runs only for uncached or invalid raw results. --enable-tcy is opt-in for a representative pilot. Default detector thresholds and weights come from the installed upstream v2 CLI. Do not expose an engine registry, run dual OCR, or assume a longer recognition model is more accurate.
 
-The runner stages temporary indexed crops and retains their offsets into the EXIF-oriented original. It checks the complete native TXT/JSON/XML triplet, matching dimensions and text, before caching it. Complete page outputs survive partial subprocess failure. Missing/invalid pages remain failed for targeted retry. A zero exit code or nonempty TXT is insufficient.
+The runner stages temporary indexed crops and retains their offsets into the EXIF-oriented original. It checks the complete native TXT/JSON/XML triplet, matching dimensions and text, before caching it. Complete page outputs survive partial subprocess failure. On Windows the runner retries a denied move of a staged raw directory up to three times. If a page still fails, check the recorded error and retry that page with `--only` after resolving the cause. Missing/invalid pages remain failed for targeted retry. A zero exit code or nonempty TXT is insufficient.
 
 Raw cache identity includes effective source pixels/crop, installed code and class/character configuration, model identities, and relevant options. Raw files are immutable. Normalization is rebuilt from cached evidence without inference. Illustration extraction and reviewed decisions do not invalidate raw recognition. The ordered report includes all indexed pages even after --only.
 
@@ -105,6 +105,10 @@ python -B <skill-dir>/scripts/inspect_source.py correct <source-map.json> p00012
 Omit `--text` to accept an uncertain line unchanged. For a correction, pass the exact current line with `--expect-text` and the complete visually verified Japanese line with `--text`, including any recovered clause. Read back the affected passage and its neighbors. Evidence must match the capture and contain the line. Corrections retain before/after text, source identity, location, evidence, and reason. Changes to the source, recognition, or saved evidence reopen the affected screening decisions.
 
 For an entirely undetected passage, save a verified UTF-8 supplement with the original-image locator, evidence, and exact narrative anchor. Bind the file in the source inventory and include it in ledger order. If the anchor falls between two passages in the same map, use separate ledgers at that boundary. Verify placement in the assembled chapter.
+
+If OCR missed an entire text page, view the original and save its complete transcription. Run `inspect_source.py page MAP --kind text --supplement FILE --evidence PAGE --reason TEXT` and bind that file in `source_inventory.supplements`. Include its original page in the ordered `--source-page` list for fidelity review. A changed transcript, changed evidence, or newly recognized material reopens reconciliation.
+
+If a previously reviewed OCR line disappears on reprocessing, use `inspect_source.py retire-review MAP LINE_ID --evidence PAGE --reason TEXT` after checking the original page. This archives the old decision. Reconcile affected translations and recover any still-present text under its current ID or in a verified supplement.
 
 For a verified reading-order repair, use full-page evidence and list **every raw line ID exactly once**, including excluded IDs:
 

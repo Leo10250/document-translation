@@ -9,10 +9,10 @@ from statistics import median
 
 from PIL import Image
 
-from inspect_source import check_evidence, checked_source
+from inspect_source import checked_source
 from recognition_candidate import RECIPE as SPLIT_RECIPE, candidate, recognizer, split_eligible
 from source_files import digest, identifier, read_json, save_json
-from source_text import contains
+from source_text import check_evidence, contains
 
 
 RECIPE = "vertical-pitch4-repeat5-gap12-run6-split5-v1"
@@ -111,6 +111,8 @@ def verified_layout(path, doc, lines):
     if lines:
         return all(verified_line(path, doc, line, full_page=True) for line in lines)
     review = doc.get("page_review", {})
+    if doc["kind"] == "text" and review.get("supplement"):
+        return not any(issue.get("blocking") for issue in doc["issues"])
     if (doc["kind"] not in ("blank", "illustration") or review.get("kind") != doc["kind"]
             or review.get("raw_key") != doc["raw_key"] or review.get("pixel_digest") != doc["source"]["pixel_digest"]):
         return False

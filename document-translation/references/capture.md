@@ -10,10 +10,10 @@ On Windows, use `counter` when the reader exposes one standalone `current/total`
 python -m pip install Pillow comtypes
 ```
 
-Open the book at position 1. Run this from the repository root for each new book. Switch to the intended Brave tab during the countdown, park the pointer in the far outer margin and leave the reader in the foreground.
+Open the book at position 1. Use the installed skill directory for the capture command. Switch to the intended Brave tab during the countdown, park the pointer in the far outer margin and leave the reader in the foreground.
 
 ```powershell
-python -B .\document-translation\scripts\capture_pages.py counter --arm-seconds 8
+python -B "<skill-dir>/scripts/capture_pages.py" counter --arm-seconds 8
 ```
 
 The default [Brave layout](brave-reader.json) was calibrated on a maximized window measuring 2578 × 1398 physical pixels including borders, with the bookmarks bar visible and Left advancing. The script checks window dimensions. Confirm zoom, toolbar layout and the forward key when changing displays or reader settings.
@@ -41,20 +41,22 @@ For a different layout, copy the JSON below and adjust the region, page slots an
 Pass just the profile for automatic book detection. This form ignores any saved `window_title` when selecting a book.
 
 ```powershell
-python -B .\document-translation\scripts\capture_pages.py counter .\profile.json --arm-seconds 8
+python -B "<skill-dir>/scripts/capture_pages.py" counter .\profile.json --arm-seconds 8
 ```
 
 To choose a specific index yourself, add `window_title` with a narrow title fragment to your profile and pass both paths. Use this form for older manually named indexes.
 
 ```powershell
-python -B .\document-translation\scripts\capture_pages.py counter .\profile.json "$HOME\Documents\BookCaptures\BookOne\index.json" --arm-seconds 8
+python -B "<skill-dir>/scripts/capture_pages.py" counter .\profile.json "$HOME\Documents\BookCaptures\BookOne\index.json" --arm-seconds 8
 ```
 
 The command detects the total automatically. Optionally use `--total 351` to check a known total, `--setup-evidence cover.png` to match a reviewed starting view, and `--timeout 45` to allow slower loads. The default wait is 30 seconds per view. Run from a desktop session that can read the browser accessibility tree and send page-turn keys. In a restricted agent sandbox, either operation can fail even when screenshots work.
 
 The script waits for a counter change of one or two positions and for stable, changed source pixels. It checks the position again before accepting the view, verifies the PNG, commits the index and rechecks the counter before turning. It stops on conflicting counters, unexpected jumps, changed totals or a stalled view. If interrupted, rerun the same command with the same profile and index on the last saved view or the following view. Match any setup evidence to the current screen. Resume verifies stored hashes and geometry. A completed index is checked and returned without turning.
 
-Find the full-resolution PNGs in `screenshots/` beside the index. Each `rows` entry records the previous and current reader positions, relative filename, PNG hash and protected source hash. For example, `reader-007.png` may contain positions 6 and 7. Check `complete`, the final `reader_position` against `reader_total`, and inspect the opening and closing views. Keep this screenshot log for resume. Before document OCR, make a separate version 1 `pages` index using the reviewed logical IDs, crops, kinds and reading order described in [ingest-and-ocr.md](ingest-and-ocr.md). A reader position alone cannot establish a printed number or whether artwork spans both slots.
+Find the full-resolution PNGs in `screenshots/` beside the index. Each `rows` entry records the previous and current reader positions, relative filename, PNG hash and protected source hash. For example, `reader-007.png` may contain positions 6 and 7. Check `complete`, the final `reader_position` against `reader_total`, and inspect the opening and closing views. Keep this screenshot log for resume. Before document OCR, make a separate version 1 `pages` index using the reviewed logical IDs, crops, kinds and reading order described in [ingest-and-ocr.md](ingest-and-ocr.md). Copy each verified row’s `image_sha256` into every derived page record. Verify it against the original PNG before deriving crops. A reader position alone cannot establish a printed number or whether artwork spans both slots.
+
+Use `sample PROFILE OUTPUT --auto-book` to check a saved frame with the titleless Brave profile. Use `counter-pages PROFILE LOG DECISIONS OUTPUT` to create a hash-bound logical index from reviewed views. The decision file has a `views` array. Each entry supplies its `reader_position` and one or two nonoverlapping `pages`, with a logical `id`, `kind`, and normalized `crop` for each page. Keep every crop within the protected source regions. Use one crop across both slots for a single composition. Include a `spread_review` note when a two-position advance has an unchanged nonblank slot. The command checks existing frames and retains their hashes, including for older logs. Establish terminal scope separately when using a subset of views.
 
 ## Choose an adapter and pilot
 

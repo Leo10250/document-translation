@@ -46,6 +46,10 @@ def preview(book, output, *, reader=None, pages='1', dpi=96):
         return {'status': 'unsupported', 'reader': str(executable), 'reason': f'CLI capability probe failed: {exc}'}
     if not all(re.search(rf'^\s*{name}\s', help_text, re.M) for name in ('info', 'toc', 'render')):
         return {'status': 'unsupported', 'reader': str(executable), 'reason': 'Required CLI capabilities unavailable'}
+    try:
+        from PIL import Image
+    except ImportError:
+        return {'status': 'unavailable', 'reason': 'Install Pillow to verify native EPUB preview images'}
     if output.exists() and any(output.iterdir()):
         raise ValueError('Choose an empty preview output directory')
     output.mkdir(parents=True, exist_ok=True)
@@ -63,10 +67,11 @@ def preview(book, output, *, reader=None, pages='1', dpi=96):
     images = sorted(output.glob('page-*.png'))
     if not images:
         raise ValueError('Reader reported success without rendered PNGs')
-    from PIL import Image
     for path in images:
         with Image.open(path) as image:
             image.verify()
+        with Image.open(path) as image:
+            image.load()
     record['images'] = [str(p) for p in images]
     save_json(output/'reader-report.json', record)
     return record

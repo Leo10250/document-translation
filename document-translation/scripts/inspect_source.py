@@ -12,7 +12,7 @@ import sys
 from PIL import Image, ImageOps
 
 from source_files import digest, file_digest, indexed_pages, positive_int, read_json, save_atomic, save_json
-from source_text import contains, order_identity, reference_issue, refresh, relative_path, save_source, source_document
+from source_text import check_evidence, contains, paragraphs, order_identity, reference_issue, refresh, relative_path, save_source, source_document
 
 
 def checked_source(path):
@@ -89,19 +89,6 @@ def evidence(path, *, ids=None, text=None, output=None, context=0, full_page=Fal
     return record
 
 
-def check_evidence(document, image, line_id=None, bounds=None):
-    record = read_json(image.with_suffix(".json"))
-    if (record["source_sha256"] != document["source"]["image_sha256"]
-            or record["pixel_digest"] != document["source"]["pixel_digest"]
-            or record["evidence_sha256"] != file_digest(image)):
-        raise ValueError("Evidence does not match this source capture")
-    if line_id and line_id not in record["lines"]:
-        raise ValueError("Evidence does not contain the requested source line")
-    if bounds and not contains(record["bbox"], bounds):
-        raise ValueError("Evidence does not contain the requested region")
-    return record
-
-
 def review_line(path, line_id, *, after=None, decision="included", reason, image, expected_text=None):
     return review_lines(path, [{'id': line_id, 'after': after, 'decision': decision, 'reason': reason,
                                'expected_text': expected_text}], image=image)
@@ -149,16 +136,40 @@ def store_line_review(document, line_id, *, after, decision, reason, image, root
     }
 
 
-def review_page(path, *, kind, reason, image):
+def retire_review(path, line_id, *, reason, image):
     document = checked_source(path)
-    if kind not in ("blank", "illustration") or not reason.strip():
-        raise ValueError("Use an explicit blank/illustration classification and review reason")
+    if any(line["id"] == line_id for line in document["lines"]):
+        raise ValueError("The line is still present; review its current occurrence")
+    record = check_evidence(document, image, bounds=document["source"]["crop_box"])
+    if not reason.strip() or line_id not in document["reviews"]:
+        raise ValueError("Select a missing line with a stored review and explain the retirement")
+    review = document["reviews"].pop(line_id)
+    document.setdefault("retired_reviews", []).append({
+        "id": line_id, "decision": review, "reason": reason,
+        "raw_key": document["raw_key"], "image_sha256": document["source"]["image_sha256"],
+        "evidence": relative_path(image, path.parent), "evidence_sha256": record["evidence_sha256"],
+    })
+    save_source(path, refresh(document))
+    return {"page": document["page_id"], "retired": line_id}
+
+
+def review_page(path, *, kind, reason, image, supplement=None):
+    document = checked_source(path)
+    if kind not in ("blank", "illustration", "text") or not reason.strip():
+        raise ValueError("Use an explicit page classification and review reason")
+    if (kind == "text") != (supplement is not None):
+        raise ValueError("A text classification requires a full-page UTF-8 supplement")
+    if supplement is not None and not paragraphs(supplement.read_text(encoding="utf-8-sig")):
+        raise ValueError("The full-page transcript is empty")
     if document["passages"]:
-        raise ValueError("Resolve recognized lines before accepting an empty non-text page")
+        raise ValueError("Resolve recognized lines before accepting an empty or manually transcribed page")
     evidence_record = check_evidence(document, image, bounds=document["source"]["crop_box"])
     document["page_review"] = {"kind": kind, "reason": reason, "evidence": relative_path(image, path.parent),
                                "evidence_sha256": evidence_record["evidence_sha256"],
                                "pixel_digest": document["source"]["pixel_digest"], "raw_key": document["raw_key"]}
+    if supplement is not None:
+        document["page_review"].update(supplement=relative_path(supplement, path.parent),
+                                       supplement_sha256=file_digest(supplement))
     updated = refresh(document)
     save_source(path, updated)
     return {"page": document["page_id"], "kind": updated["kind"], "issues": updated["issues"]}
@@ -203,7 +214,7 @@ def review_figure(path, figure_id, *, bounds=None, reason, image, reject=False):
     figure.update(accepted_bbox=bounds, status="rejected" if reject else "accepted", review_note=reason)
     if figure.get("manual"):
         figure["pixel_digest"] = document["source"]["pixel_digest"]
-    extract_figures(document, path.parent.parent, document)
+    extract_figures(document, path.parent.parent, reviewed_id=figure["id"])
     save_source(path, document)
     return figure
 
@@ -317,7 +328,13 @@ def main():
     block.add_argument("--evidence", type=Path, required=True)
     page = commands.add_parser("page", help="Accept a visually verified empty blank/artwork page")
     page.add_argument("source", type=Path)
-    page.add_argument("--kind", choices=("blank", "illustration"), required=True)
+    page.add_argument("--kind", choices=("blank", "illustration", "text"), required=True)
+    page.add_argument("--supplement", type=Path)
+    retire = commands.add_parser("retire-review", help="Archive the review of an OCR line that disappeared")
+    retire.add_argument("source", type=Path)
+    retire.add_argument("id")
+    retire.add_argument("--evidence", type=Path, required=True)
+    retire.add_argument("--reason", required=True)
     page.add_argument("--reason", required=True)
     page.add_argument("--evidence", type=Path, required=True)
     order = commands.add_parser('order', help='Persist an original-image-verified full reading sequence')
@@ -367,7 +384,10 @@ def main():
         elif args.command == "exclude-block":
             result = exclude_block(source, args.id, reason=args.reason, image=args.evidence.resolve())
         elif args.command == "page":
-            result = review_page(source, kind=args.kind, reason=args.reason, image=args.evidence.resolve())
+            result = review_page(source, kind=args.kind, reason=args.reason, image=args.evidence.resolve(),
+                                 supplement=args.supplement)
+        elif args.command == "retire-review":
+            result = retire_review(source, args.id, reason=args.reason, image=args.evidence.resolve())
         elif args.command == 'order':
             doc = review_order(source, args.ids, reason=args.reason, image=args.evidence.resolve())
             result = {'page': doc['page_id'], 'order': [p['id'] for p in doc['passages']]}

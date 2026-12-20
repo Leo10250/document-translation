@@ -8,15 +8,11 @@ import re
 import sys
 
 from source_files import digest, identifier, positive_int, read_json, save_json
-from source_text import reference_issue, rebase_references, relative_path, source_document
+from source_text import paragraphs, reference_identity, reference_issue, rebase_references, relative_path, source_document
 
 
 HEADER = re.compile(r"\[([0-9]+)(?:-([0-9]+))?\]")
 TERMINAL = ".?!…。！？｣」』】]"
-
-
-def paragraphs(text):
-    return [part.strip() for part in re.split(r"\n[ \t]*\n+", text.strip()) if part.strip()]
 
 
 def alias(number):
@@ -31,6 +27,8 @@ def prepare(files, *, root, unit, first_block=1, last_block=None, screen_cache=N
     passages = []
     maps = []
     source_cache = {}
+    seen_refs = {}
+    resolved_paths = {}
     for index, path in enumerate(inputs):
         map_path = path if path.suffix.lower() == ".json" else path.with_suffix(".json")
         document = None
@@ -55,6 +53,7 @@ def prepare(files, *, root, unit, first_block=1, last_block=None, screen_cache=N
                 reference = {"file": relative_path(map_path, root), "passage": source["id"], "revision": source["revision"]}
             else:
                 reference = {"file": location.as_posix(), "block": number, "revision": digest(blocks[number - 1])}
+            check_unique_reference(reference, root, seen_refs, resolved_paths, f"{path.name} block {number}")
             issue = reference_issue(reference, root, source_cache)
             if issue:
                 raise ValueError(f"{path.name} block {number}: {issue}")
@@ -75,6 +74,13 @@ def prepare(files, *, root, unit, first_block=1, last_block=None, screen_cache=N
 
         require_clear(dict.fromkeys(maps), screen_cache)
     return {"schema_version": 1, "unit": unit, "passages": passages, 'next_anchor': next_anchor}
+
+
+def check_unique_reference(reference, root, seen, resolved_paths, location):
+    key = reference_identity(reference, root, resolved_paths)
+    if key in seen:
+        raise ValueError(f"Duplicate source reference at {location}; already supplied at {seen[key]}")
+    seen[key] = location
 
 
 def boundary_warnings(ledger):
@@ -158,10 +164,13 @@ def checked_batch(ledger, response, *, root=None):
     if len(set(locations)) != len(locations):
         raise ValueError("Duplicate source locations in ledger")
     cache = {}
+    seen_refs, resolved_paths = {}, {}
     for passage in passages:
         if "source_ref" in passage:
             if root is None:
                 raise ValueError("Pass the ledger directory as root to validate current source revisions")
+            location = f"{passage['file']} block {passage['block']}"
+            check_unique_reference(passage["source_ref"], root, seen_refs, resolved_paths, location)
             issue = reference_issue(passage["source_ref"], root, cache)
             if issue:
                 raise ValueError(f"Stale pending batch at {passage['file']} block {passage['block']}: {issue}")

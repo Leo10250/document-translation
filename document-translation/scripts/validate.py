@@ -14,7 +14,7 @@ from zipfile import BadZipFile, ZIP_STORED, ZipFile
 from editorial import check_editorial
 from review_checks import read_packet, text_blocks, verify_coverage, verify_reviewed_sources
 from source_files import digest, file_digest
-from source_text import reference_issue
+from source_text import reference_issue, source_document
 
 
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
@@ -352,7 +352,16 @@ def review_image_issue(root, packet, cache):
                 cache[key] = file_digest(image)
             if cache[key] != page['sha256']:
                 return f"{page['id']}: reviewed screenshot changed"
-        except (OSError, ValueError) as exc:
+            map_path = project_path(root, page['map'])
+            map_key = ('map', map_path)
+            if map_key not in cache:
+                cache[map_key] = source_document(map_path)
+            doc = cache[map_key]
+            source = doc['source']
+            if (doc['page_id'] != page['id'] or Path(source['image']) != image
+                    or source['image_sha256'] != page['sha256'] or source['crop_box'] != page['crop_box']):
+                return f"{page['id']}: reviewed logical page changed"
+        except (OSError, ValueError, KeyError, TypeError) as exc:
             return f"{page['id']}: reviewed screenshot unavailable: {exc}"
     return None
 
@@ -374,8 +383,12 @@ def read_project(manifest, *, strict_receipts=False):
     source_issues, source_cache = [], {}
     accepted_batches = []
     fidelity_issues = []
-    review_required = document['fidelity_review_required']
-    receipts = raw.get('fidelity_review', {}) if review_required or strict_receipts else {}
+    receipts = raw.get('fidelity_review', {})
+    review_entries = []
+    screenshot_backed = bool(receipts)
+    binding = raw.get('source_inventory')
+    if isinstance(binding, dict) and binding.get('maps'):
+        screenshot_backed = True
     require(isinstance(receipts, dict), 'fidelity_review must be an object')
     for entry in array(raw, "batches", "manifest"):
         require(isinstance(entry, dict), "Each batch must be an object")
@@ -410,21 +423,38 @@ def read_project(manifest, *, strict_receipts=False):
             used_figures.update(figures)
             reviewed_count += 1
         source_issues.extend(batch_source_issues(entry, batch_data, path, source_cache, files=files))
+        groups = list(text_blocks(batch_data).values())
+        groups.extend(group for group in batch_data.get('coverage', {}).get('groups', []) if 'skip' in group)
+        if any('passage' in ref for group in groups for ref in group.get('source_refs', [])):
+            screenshot_backed = True
         if text_blocks(batch_data):
-            if key in receipts:
-                try:
-                    receipt_path, packet_path, packet = verify_review_receipt(manifest.parent, entry, batch_data,
-                                                                            receipts[key])
-                    files.update((receipt_path, packet_path))
-                    image_issue = review_image_issue(manifest.parent, packet, source_cache)
-                    if image_issue:
-                        source_issues.append({"batch": key, "status": "review_required", "reason": image_issue})
-                except (OSError, ValueError, KeyError, TypeError) as exc:
-                    if strict_receipts:
-                        raise ValueError(f'{key}: invalid published review: {exc}') from exc
-                    fidelity_issues.append(f'{key}: {exc}')
-            elif review_required:
-                fidelity_issues.append(f'{key}: published fidelity review missing')
+            review_entries.append((entry, batch_data))
+    review_required = document['fidelity_review_required'] or screenshot_backed
+    if screenshot_backed and raw['document'].get('fidelity_review_required') is False:
+        fidelity_issues.append('Screenshot-backed projects require fidelity review. Set fidelity_review_required to true in the working manifest.')
+    document['fidelity_review_required'] = review_required
+    unknown_receipts = set(receipts) - {entry['id'] for entry, _ in review_entries}
+    if unknown_receipts:
+        message = f'Review receipt references unknown or non-text batches: {sorted(unknown_receipts)}'
+        if strict_receipts:
+            raise InvalidProject(message)
+        fidelity_issues.append(message)
+    for entry, batch_data in review_entries:
+        key = entry['id']
+        if key in receipts:
+            try:
+                receipt_path, packet_path, packet = verify_review_receipt(manifest.parent, entry, batch_data,
+                                                                        receipts[key])
+                files.update((receipt_path, packet_path))
+                image_issue = review_image_issue(manifest.parent, packet, source_cache)
+                if image_issue:
+                    source_issues.append({"batch": key, "status": "review_required", "reason": image_issue})
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                if strict_receipts:
+                    raise ValueError(f'{key}: invalid published review: {exc}') from exc
+                fidelity_issues.append(f'{key}: {exc}')
+        elif review_required:
+            fidelity_issues.append(f'{key}: published fidelity review missing')
     files.update(figure.path for figures in by_unit.values() for figure in figures.values())
     for section in sections:
         if not section.show_heading:
@@ -451,11 +481,18 @@ def read_project(manifest, *, strict_receipts=False):
 
 
 def verify_section(node, section, project, *, preview_last):
-    body = node.find(f"{HTML}body/{HTML}section")
-    require(body is not None, f'Missing section {section.id}')
-    children = list(body)
+    bodies = node.findall(f"{HTML}body")
+    require(len(bodies) == 1 and len(bodies[0]) == 1 and bodies[0][0].tag == f"{HTML}section",
+            f"Expected exactly one body section in {section.id}")
+    body = bodies[0]
+    require(not (body.text or "").strip(), f"Unexpected text outside the section in {section.id}")
+    for element in body.iter():
+        require(not (element.tail or "").strip(), f"Unexpected text after an element in {section.id}")
+    container = body[0]
+    require(not (container.text or "").strip(), f"Unexpected text inside section {section.id}")
+    children = list(container)
     if section.show_heading:
-        require(children and children[0].tag == f'{HTML}h1' and children[0].text == section.title,
+        require(children and children[0].tag == f'{HTML}h1' and len(children[0]) == 0 and children[0].text == section.title,
                 f'Invalid heading for {section.id}')
     position = int(section.show_heading)
     for block in section.blocks:
@@ -471,8 +508,15 @@ def verify_section(node, section, project, *, preview_last):
             require(position < len(children) and children[position].tag == f"{HTML}figure",
                     f"Missing figure in {name}: {figure.id}")
             element = children[position]
-            image = element.find(f"{HTML}img")
-            captions = element.findall(f"{HTML}figcaption/{HTML}p")
+            figure_tags = [f"{HTML}img"] + ([f"{HTML}figcaption"] if figure.caption else [])
+            require([child.tag for child in element] == figure_tags and not (element.text or "").strip(),
+                    f"Unexpected figure content in {name}: {figure.id}")
+            image = element[0]
+            require(len(image) == 0 and not (image.text or "").strip(), f"Unexpected image content in {name}")
+            captions = list(element[1]) if figure.caption else []
+            if figure.caption:
+                require(not (element[1].text or "").strip() and all(p.tag == f"{HTML}p" and len(p) == 0 for p in captions),
+                        f"Unexpected caption content in {name}")
             require(
                 element.get("id") == f"figure-{figure.id}"
                 and image is not None and image.get("src") == figure.href
@@ -481,12 +525,13 @@ def verify_section(node, section, project, *, preview_last):
             )
             position += 1
         else:
-            require(position < len(children) and children[position].tag == f"{HTML}hr",
+            require(position < len(children) and children[position].tag == f"{HTML}hr"
+                    and len(children[position]) == 0 and not (children[position].text or "").strip(),
                     f"Missing scene break in {name}")
             position += 1
     if preview_last:
         require(position < len(children) and children[position].tag == f"{HTML}p"
-                and children[position].text == project.preview_note, "Missing partial export endpoint")
+                and len(children[position]) == 0 and children[position].text == project.preview_note, "Missing partial export endpoint")
         position += 1
     require(position == len(children), f"Unexpected content in {section.id}")
 
@@ -496,10 +541,16 @@ def verify_editorial(project):
     require(not blocking, f"Resolve blocking glossary or punctuation findings: {blocking}")
 
 
-def verify_epub(path, project):
-    require(not project.source_issues, "Source review required before EPUB validation")
-    require(not project.fidelity_issues, "Fidelity review required before EPUB validation: " + "; ".join(project.fidelity_issues))
+def verify_export_ready(project):
+    require(not project.source_issues, "Source review required before export: " + str(project.source_issues))
+    require(not any(issue["blocking"] for issue in project.scope_issues),
+            "Source inventory integrity review required before export: " + str(project.scope_issues))
+    require(not project.fidelity_issues, "Fidelity review required before export: " + "; ".join(project.fidelity_issues))
     verify_editorial(project)
+
+
+def verify_epub(path, project):
+    verify_export_ready(project)
     require(project.sections, "The checkpoint has no reviewed content")
     with ZipFile(path) as archive:
         entries = archive.infolist()

@@ -78,13 +78,38 @@ def check_editorial(profile, sections):
     openers, closers = dict(pairs), set(b for _,b in pairs)
     dialogue_closers = {b for _,b in quotes}
     abnormalities = []
+    longest = max(map(len, entries), default=0)
     for section, blocks in sections:
         stack = []
+        previous = None
         for number, block in enumerate(blocks,1):
             targets = block.get("target",[])
             if not targets:
+                previous = None
                 continue
             source, target = "".join(block["source"]), "\n".join(targets)
+            if matcher and previous and longest > 1:
+                prev_number, prev = previous
+                left = "".join(prev["source"])[1-longest:]
+                right = source[:longest-1]
+                joined = left + right
+                forms = set()
+                for start in range(len(left)):
+                    match = matcher.match(joined, start)
+                    if match and match.end() > len(left):
+                        forms.add(entries[match.group()][0])
+                for key in sorted(forms):
+                    _, target_form, allowed, forbidden, _, needs_target = entries[key]
+                    combined = "".join(prev["target"] + targets)
+                    wrong = [variant for variant in forbidden if variant in combined]
+                    missing = needs_target and not any(variant in combined for variant in allowed)
+                    fingerprints = [digest({"source": part["source"], "target": part["target"]}) for part in (prev, block)]
+                    if (missing or wrong) and not any((key, fingerprint) in exceptions for fingerprint in fingerprints):
+                        abnormalities.append({"section": section, "block": number, "previous_block": prev_number,
+                                              "code": "glossary_boundary", "source": key, "expected": target_form,
+                                              "forbidden_present": wrong, "missing": missing, "blocking": False,
+                                              "source_refs": prev.get("source_refs", []) + block.get("source_refs", [])})
+            previous = (number, block)
             if matcher:
                 forms = dict.fromkeys(entries[match.group()][0] for match in matcher.finditer(source))
                 for form in forms:

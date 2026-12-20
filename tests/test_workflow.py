@@ -182,6 +182,27 @@ class WorkflowTests(unittest.TestCase):
         failure = self.command("validate.py", success=False)
         self.assertIn("expected u02, found u01", failure.stderr)
 
+    def test_validator_rejects_extra_visible_xhtml_content(self):
+        self.accept_second()
+        output = self.root / "book.epub"
+        self.command("build_epub.py", output)
+        for index, (needle, extra) in enumerate([
+            ("</section>", "</section><p>Extra body content.</p>"),
+            ("</p>", "</p>Extra visible tail."),
+            ("</figure>", "<span>Extra figure content.</span></figure>"),
+        ]):
+            altered = self.root / f"altered-{index}.epub"
+            with ZipFile(output) as source, ZipFile(altered, "w") as destination:
+                for item in source.infolist():
+                    data = source.read(item)
+                    if item.filename == "EPUB/section-chapter-1.xhtml":
+                        self.assertIn(needle.encode(), data)
+                        data = data.replace(needle.encode(), extra.encode(), 1)
+                    destination.writestr(item, data)
+            result = self.command("validate.py", "--epub", altered, success=False)
+            self.assertIn("Validation failed", result.stderr)
+        self.command("validate.py", "--epub", output)
+
     def test_bad_anchor_does_not_replace_existing_epub(self):
         self.accept_second()
         output = self.root / "book.epub"
@@ -192,6 +213,52 @@ class WorkflowTests(unittest.TestCase):
         failure = self.command("build_epub.py", output, success=False)
         self.assertIn("misplaced figure", failure.stderr)
         self.assertEqual(output.read_bytes(), accepted)
+
+    def test_bound_text_inventory_tracks_appended_paragraph_after_resume(self):
+        sys.path.insert(0, str(SCRIPTS))
+        from translation_batch import prepare, batch_marker, checked_batch
+        sections = []
+        for n in (1, 2):
+            filename = f'ch{n}.txt'
+            (self.root / filename).write_bytes(f'\ufeffLine {n}.\r\n \r\nNext {n}.\r\n'.encode('utf-8'))
+            chapter = f'ch{n}'
+            ledger = prepare([self.root / filename], root=self.root, unit=chapter)
+            text = batch_marker(ledger) + '\n[001]\nFirst translated.\n[002]\nSecond translated.'
+            self.write_json(f'{chapter}.json', checked_batch(ledger, text, root=self.root))
+            sections.append({'id': chapter, 'section': chapter, 'title': chapter, 'path': f'{chapter}.json'})
+        self.manifest['source_inventory'] = {'text_files': ['ch1.txt', 'ch2.txt'], 'complete': True}
+        self.manifest['units'] = [{'id': b['id'], 'kind': 'text', 'locator': b['id']} for b in sections]
+        self.manifest.pop('figures')
+        self.manifest['batches'] = sections[:1]
+        self.write_manifest()
+        self.command('build_epub.py', self.root / 'preview.epub', '--allow-partial')
+        moved = self.root.with_name('Moved')
+        shutil.move(self.root, moved)
+        self.root = moved
+        self.manifest['batches'] = sections
+        self.write_manifest()
+        book = self.root / 'book.epub'
+        self.command('build_epub.py', book)
+        self.command('validate.py', '--epub', book, '--require-complete')
+        before = book.read_bytes()
+        with (self.root / 'ch2.txt').open('a', encoding='utf8') as handle:
+            handle.write('\n\nAppended.')
+        result = self.command('build_epub.py', book, success=False)
+        self.assertIn('incomplete', result.stderr)
+        self.assertEqual(book.read_bytes(), before)
+
+    def test_optional_preview_reports_missing_pillow_before_rendering(self):
+        sys.path.insert(0, str(SCRIPTS))
+        from unittest.mock import patch
+        import epub_preview
+        output = self.root / "preview"
+        with patch.dict(sys.modules, {"PIL": None}), patch.object(epub_preview, "discover", return_value=Path("reader.exe")), \
+                patch.object(epub_preview, "command", return_value="info x\ntoc x\nrender x\n") as command:
+            report = epub_preview.preview(self.root / "synthetic.epub", output)
+        self.assertEqual(report["status"], "unavailable")
+        self.assertIn("Pillow", report["reason"])
+        self.assertFalse(output.exists())
+        self.assertEqual(command.call_count, 1)
 
     def test_source_inventory_must_be_confirmed_to_export_as_full(self):
         self.accept_second()

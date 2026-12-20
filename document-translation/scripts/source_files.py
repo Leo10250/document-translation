@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from io import BytesIO
 import hashlib
 import json
 from pathlib import Path
@@ -83,13 +84,17 @@ def page_image(page):
     """Return the indexed crop and its transform in EXIF-oriented source pixels."""
     from PIL import Image, ImageOps
 
-    with Image.open(page.image) as source:
+    data = page.image.read_bytes()
+    sha = verify_capture_hash(page, hashlib.sha256(data).hexdigest())
+    with Image.open(BytesIO(data)) as source:
         exif_orientation = source.getexif().get(274, 1)
         original = ImageOps.exif_transpose(source).convert("RGB")
+    if page.legacy_pixel_prefix and not hashlib.sha256(original.tobytes()).hexdigest().startswith(page.legacy_pixel_prefix):
+        raise ValueError(f"{page.id}: legacy capture pixels changed: {page.image}")
     bounds = pixel_box(original.size, page.region)
     image = crop(original, page.region) if page.region else original
     identity = {
-        "image": str(page.image), "image_sha256": file_digest(page.image),
+        "image": str(page.image), "image_sha256": sha,
         "image_size": list(original.size), "crop_box": list(bounds),
         "pixel_digest": digest({"size": image.size, "pixels": hashlib.sha256(image.tobytes()).hexdigest()}),
         "orientation": "exif_transposed",
@@ -104,6 +109,14 @@ class Page:
     image: Path
     kind: str
     region: list | None
+    expected_image_sha256: str | None = None
+    legacy_pixel_prefix: str | None = None
+
+
+def verify_capture_hash(page, actual):
+    if page.expected_image_sha256 is not None and actual != page.expected_image_sha256:
+        raise ValueError(f"{page.id}: indexed capture bytes changed: {page.image}. Restore or explicitly re-index the source.")
+    return actual
 
 
 def indexed_pages(path, index):
@@ -112,6 +125,7 @@ def indexed_pages(path, index):
         raise ValueError(f"Expected a version 1 page image index in {path}")
     pages = []
     seen = set()
+    image_hashes = {}
     for record in records:
         if not isinstance(record, dict):
             raise ValueError("Expected a page record")
@@ -126,5 +140,27 @@ def indexed_pages(path, index):
         if not isinstance(image, str) or not image:
             raise ValueError(f"Missing image path for {key}")
         region = box(record["crop"]) if "crop" in record else None
-        pages.append(Page(key, (path.parent / image).resolve(), kind, region))
-    return pages
+        image = (path.parent / image).resolve()
+        review = record.get("capture_review", {})
+        if not isinstance(review, dict):
+            raise ValueError(f"Invalid capture review for {key}")
+        hashes = [item["image_sha256"] for item in (record, review) if "image_sha256" in item]
+        if any(not isinstance(h, str) or not re.fullmatch("[0-9a-fA-F]{64}", h) for h in hashes):
+            raise ValueError(f"Invalid capture hash for {key}")
+        if hashes:
+            expected = hashes[0].lower()
+            if any(h.lower() != expected for h in hashes) or image_hashes.setdefault(image, expected) != expected:
+                raise ValueError(f"Conflicting capture hashes for {image}")
+        pages.append(Page(key, image, kind, region))
+    results = []
+    for page in pages:
+        expected = image_hashes.get(page.image)
+        legacy = None
+        if expected is None and "capture_run" in index:
+            layout = identifier(index.get("layout"))
+            match = re.fullmatch(re.escape(layout) + r"-[0-9]{5,}-[0-9]{5,}-([0-9a-f]{12})\.png", page.image.name)
+            if not match:
+                raise ValueError(f"Legacy capture has no verifiable fingerprint: {page.image}")
+            legacy = match[1]
+        results.append(Page(page.id, page.image, page.kind, page.region, expected, legacy))
+    return results

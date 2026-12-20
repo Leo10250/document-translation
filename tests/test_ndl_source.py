@@ -18,6 +18,7 @@ except ImportError as exc:
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "document-translation" / "scripts"))
 import build_epub
 import inspect_source
+import fidelity_review
 import ocr_images
 import source_screen
 from source_files import Page, digest, page_image, read_json, save_json
@@ -71,6 +72,18 @@ class NDLSourceTests(unittest.TestCase):
                   "units": [{"id": "u01", "kind": "text", "locator": "p12"}],
                   "batches": [{"id": "b01", "section": "c01", "title": "第一章", "path": "reviewed/01.json"}]})
         return ledger, batch_path, manifest
+
+    def publish_review(self, manifest):
+        directory = self.root / "receipt"
+        packet_id = fidelity_review.prepare(manifest, "b01", directory)
+        packet = read_json(directory / "source.json")
+        fidelity_review.stage(manifest, directory, {
+            "packet": packet_id, "checked": packet["group_order"],
+            "screenshots": [page["id"] for page in packet["pages"]], "unresolved": [], "edits": [],
+        })
+        output = self.root / "published.json"
+        fidelity_review.publish(manifest, output, [directory])
+        return output
 
     def test_prepare_optionally_enforces_screening_before_writing_a_ledger(self):
         self.run_import()
@@ -284,9 +297,13 @@ class NDLSourceTests(unittest.TestCase):
         self.assertFalse(project.complete)
         self.assertEqual(len(project.scope_issues), 2)
         self.assertTrue(all('p00013' in str(i) for i in project.scope_issues))
-        build_epub.build(manifest, self.root/'partial.epub', allow_partial=True)
+        draft = read_json(manifest)
+        draft["document"]["inventory_complete"] = False
+        save_json(manifest, draft)
+        published = self.publish_review(manifest)
+        build_epub.build(published, self.root/'partial.epub', allow_partial=True)
         with self.assertRaisesRegex(ValueError, 'incomplete'):
-            build_epub.build(manifest, self.root/'full.epub', allow_partial=False)
+            build_epub.build(published, self.root/'full.epub', allow_partial=False)
         self.bind_inventory(manifest, pages=('p00012',))
         self.assertTrue(any('map' in str(i) for i in validate.read_project(manifest).scope_issues))
 
@@ -298,7 +315,7 @@ class NDLSourceTests(unittest.TestCase):
         index['pages'] = index['pages'][:1]
         save_json(self.index, index)
         self.bind_inventory(manifest, pages=('p00012',))
-        self.assertTrue(validate.read_project(manifest).complete)
+        self.assertEqual(validate.read_project(manifest).source_scope, 'complete')
         original = read_json(batch_path)
         for mutation in ('omission', 'duplicate', 'reorder', 'extra_location', 'source_text'):
             batch = deepcopy(original)
@@ -323,6 +340,36 @@ class NDLSourceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'inventory integrity'):
             build_epub.build(manifest,self.root/'missing-index.epub',allow_partial=True)
 
+    def test_source_map_and_projection_share_reference_identity(self):
+        self.run_import()
+        path = self.map_path()
+        with self.assertRaisesRegex(ValueError, "Duplicate source reference"):
+            translation_batch.prepare([path, path.with_suffix(".txt")], root=self.root, unit="u01")
+        ledger = translation_batch.prepare([path], root=self.root, unit="u01")
+        duplicate = dict(ledger["passages"][0], file="alternate.txt", block=3)
+        ledger["passages"].append(duplicate)
+        with self.assertRaisesRegex(ValueError, "Duplicate source reference"):
+            translation_batch.checked_batch(ledger, "", root=self.root)
+
+    def test_global_inventory_rejects_out_of_order_skips(self):
+        self.run_import()
+        _, batch_path, manifest = self.project()
+        index = read_json(self.index)
+        index['pages'] = index['pages'][:1]
+        save_json(self.index, index)
+        self.bind_inventory(manifest, pages=('p00012',))
+        ledger = translation_batch.prepare([self.map_path()], root=batch_path.parent, unit='u01')
+        response = translation_batch.batch_marker(ledger) + '\n[001]\n!skip Running header\n[002]\n他忍住了呜咽。'
+        batch = translation_batch.checked_batch(ledger, response, root=batch_path.parent)
+        save_json(batch_path, batch)
+        self.assertEqual(validate.read_project(manifest).source_scope, 'complete')
+        groups = batch['coverage']['groups']
+        groups[0], groups[1] = dict(groups[1], first='001', last='001'), dict(groups[0], first='002', last='002')
+        batch['coverage']['locations'].reverse()
+        save_json(batch_path, batch)
+        self.assertTrue(any('reading order' in issue['reason'] and issue['blocking']
+                            for issue in validate.read_project(manifest).scope_issues))
+
     def test_global_inventory_accepts_merges_splits_skips_and_supplements(self):
         self.run_import()
         _, batch_path, manifest = self.project()
@@ -336,14 +383,15 @@ class NDLSourceTests(unittest.TestCase):
         self.bind_inventory(manifest, pages=('p00012',))
         raw = read_json(manifest); raw['source_inventory']['supplements'] = ['manual.txt']; save_json(manifest, raw)
         project = validate.read_project(manifest)
-        self.assertTrue(project.complete, project.scope_issues)
+        self.assertEqual(project.scope_issues, [])
+        self.assertFalse(project.complete)
         self.assertEqual(project.checkpoint()['source_scope'], 'complete')
 
     def test_legacy_status_does_not_claim_global_source_audit(self):
         self.run_import()
         _, _, manifest = self.project()
         project = validate.read_project(manifest)
-        self.assertTrue(project.complete)
+        self.assertFalse(project.complete)
         self.assertEqual(project.checkpoint()['source_scope'], 'legacy-unbound')
 
     def test_group_review_is_atomic_and_keeps_individual_evidence(self):
@@ -383,7 +431,18 @@ class NDLSourceTests(unittest.TestCase):
         raw['figures'][0]['path'] = (path.parent/art['image']).resolve().relative_to(self.root).as_posix()
         save_json(manifest, raw)
         batch = read_json(batch_path); batch['units'][0]['blocks'].append({'figure':'art'}); save_json(batch_path,batch)
-        self.assertTrue(validate.read_project(manifest).complete)
+        self.assertEqual(validate.read_project(manifest).source_scope, 'complete')
+        duplicate = deepcopy(raw)
+        duplicate["figures"].append(dict(raw["figures"][0], id="art2"))
+        duplicate["document"]["inventory_complete"] = False
+        save_json(manifest, duplicate)
+        batch['units'][0]['blocks'].append({'figure': 'art2'})
+        save_json(batch_path, batch)
+        with self.assertRaisesRegex(ValueError, 'artwork duplicated'):
+            build_epub.build(manifest, self.root / "duplicate-art.epub", allow_partial=True)
+        batch['units'][0]['blocks'].pop()
+        save_json(batch_path, batch)
+        save_json(manifest, raw)
         accepted_file = path.parent/art['image']
         original_bytes = accepted_file.read_bytes()
         Image.new('RGB',(40,110),'red').save(accepted_file)
@@ -402,6 +461,7 @@ class NDLSourceTests(unittest.TestCase):
         ledger, batch, manifest = self.project()
         original_batch = batch.read_bytes()
         epub = self.root / "book.epub"
+        manifest = self.publish_review(manifest)
         build_epub.build(manifest, epub, allow_partial=False)
         original_epub = epub.read_bytes()
         doc = source_document(self.map_path())
@@ -462,6 +522,61 @@ class NDLSourceTests(unittest.TestCase):
         with Image.open(self.map_path().parent / right["figures"][0]["image"]) as art:
             self.assertEqual(art.size, (160, 16))
 
+    def test_orphaned_review_can_be_retired_with_current_evidence(self):
+        self.run_import()
+        path = self.map_path()
+        proof = Path(inspect_source.evidence(path, full_page=True)["image"])
+        key = "p00012-l0002"
+        inspect_source.review_line(path, key, reason="Confirmed", image=proof)
+        self.run_import(lines=self.lines[:1])
+        with self.assertRaisesRegex(ValueError, "structural issues"):
+            translation_batch.prepare([path], root=self.root, unit="u01")
+        with self.assertRaisesRegex(ValueError, "still present"):
+            inspect_source.retire_review(path, "p00012-l0001", reason="Still present", image=proof)
+        inspect_source.retire_review(path, key, reason="Detection was retired after full-page review", image=proof)
+        self.run_import(lines=self.lines[:1])
+        self.assertEqual(read_json(path)["retired_reviews"][0]["id"], key)
+        self.assertEqual(len(translation_batch.prepare([path], root=self.root, unit="u01")["passages"]), 1)
+
+    def test_full_page_transcript_can_be_reviewed_and_exported(self):
+        self.run_import(lines=[])
+        path = self.map_path()
+        proof = Path(inspect_source.evidence(path, full_page=True)["image"])
+        transcript = self.root / "transcript.txt"
+        transcript.write_text("手で読んだ。", encoding="utf8")
+        inspect_source.review_page(path, kind="text", reason="Manually read the full page",
+                                   image=proof, supplement=transcript)
+        self.assertTrue(source_screen.screen([path], self.root / "cache")["summary"]["ready"])
+        index = read_json(self.index)
+        index["pages"] = index["pages"][:1]
+        save_json(self.index, index)
+        ledger = translation_batch.prepare([transcript], root=self.root, unit="u01")
+        batch = translation_batch.checked_batch(ledger, translation_batch.batch_marker(ledger)
+                                                + "\n[001]\n手动读出的文字。", root=self.root)
+        save_json(self.root / "batch.json", batch)
+        manifest = self.root / "manifest.json"
+        save_json(manifest, {
+            "schema_version": 1, "document": {"id": "book", "title": "书", "source_language": "ja",
+                "target_language": "zh-Hans", "inventory_complete": True},
+            "editorial_profile": "editorial.json",
+            "source_inventory": {"index": self.index.name, "maps": ["ocr/source/p00012.json"],
+                                 "supplements": [transcript.name], "complete": True},
+            "units": [{"id": "u01", "kind": "text", "locator": "p12"}],
+            "batches": [{"id": "b01", "section": "c01", "title": "章", "path": "batch.json"}],
+        })
+        folder = self.root / "receipt"
+        with self.assertRaisesRegex(ValueError, "source-page"):
+            fidelity_review.prepare(manifest, "b01", folder)
+        packet = fidelity_review.prepare(manifest, "b01", folder, source_pages=[path])
+        fidelity_review.stage(manifest, folder, {"packet": packet, "checked": ["u01:1"],
+                                           "screenshots": ["p00012"], "unresolved": [], "edits": []})
+        output = self.root / "published.json"
+        fidelity_review.publish(manifest, output, [folder])
+        self.assertTrue(build_epub.build(output, self.root / "book.epub", allow_partial=False).complete)
+        transcript.write_text("変更。", encoding="utf8")
+        self.assertTrue(any(issue["blocking"] for issue in validate.read_project(output).scope_issues))
+        self.assertFalse(source_screen.screen([path], self.root / "cache", cached_only=True)["summary"]["ready"])
+
     def test_empty_page_needs_explicit_visual_classification(self):
         self.run_import(lines=[])
         doc = source_document(self.map_path())
@@ -489,7 +604,7 @@ class NDLSourceTests(unittest.TestCase):
         moved.mkdir()
         for name in ("ocr", "reviewed", "spread.png", "manifest.json", "editorial.json"):
             shutil.move(str(self.root / name), str(moved / name))
-        self.assertTrue(validate.read_project(moved / manifest.name).complete)
+        self.assertFalse(validate.read_project(moved / manifest.name).source_issues)
 
     def test_numeric_capture_import_is_independent_of_document_engine(self):
         scripts = Path(ocr_images.__file__).parent
@@ -552,6 +667,62 @@ class NDLSourceTests(unittest.TestCase):
             self.assertGreater(sheet.width, 0)
         self.assertEqual(self.image.read_bytes(), original)
 
+    def test_evidence_must_list_the_line_even_when_its_box_fits(self):
+        self.run_import(lines=self.lines[:1])
+        path = self.map_path()
+        image = Path(inspect_source.evidence(path, full_page=True)["image"])
+        self.run_import()
+        key = "p00012-l0002"
+        with self.assertRaisesRegex(ValueError, "current source line"):
+            inspect_source.review_line(path, key, image=image, reason="Unlisted line")
+        renewed = Path(inspect_source.evidence(path, full_page=True)["image"])
+        inspect_source.review_line(path, key, image=renewed, reason="Verified new line")
+        self.assertFalse(source_document(path)["stale_reviews"])
+
+    def test_old_line_crop_cannot_review_moved_ocr_line(self):
+        self.run_import()
+        path = self.map_path()
+        key = "p00012-l0001"
+        old = Path(inspect_source.evidence(path, ids=[key])["image"])
+        full = Path(inspect_source.evidence(path, full_page=True)["image"])
+        self.run_import(lines=[{**self.lines[0], "box": [5, 10, 18, 100]}, self.lines[1]])
+        before = path.read_bytes()
+        with self.assertRaisesRegex(ValueError, "current source line"):
+            inspect_source.review_line(path, key, image=old, reason="Old location")
+        self.assertEqual(path.read_bytes(), before)
+        accepted = inspect_source.review_line(path, key, image=full, reason="Current location")
+        # Simulate loading a decision made before evidence rectangles were checked.
+        accepted["reviews"][key]["evidence"] = str(old.relative_to(path.parent))
+        from source_files import file_digest
+        accepted["reviews"][key]["evidence_sha256"] = file_digest(old)
+        save_source(path, accepted)
+        with self.assertRaisesRegex(ValueError, "structural issues"):
+            translation_batch.prepare([path], root=self.root, unit="u01")
+        self.assertFalse(source_screen.screen([path], self.root / "cache")["summary"]["ready"])
+
+    def test_spread_art_is_bound_to_reviewed_rectangle(self):
+        self.run_import()
+        path = self.map_path()
+        evidence = Path(inspect_source.evidence(path, full_image=True)["image"])
+        art = inspect_source.review_figure(path, "new", bounds=[10, 5, 195, 110], reason="Spread", image=evidence)
+        asset = path.parent / art["image"]
+        before = asset.read_bytes()
+        with Image.open(self.image) as original:
+            updated = original.convert("RGB")
+        updated.putpixel((4, 40), (255, 0, 0))
+        updated.save(self.image)
+        self.run_import()
+        self.assertEqual(source_document(path)["figures"][0]["status"], "accepted")
+        updated.putpixel((20, 40), (255, 0, 0))
+        updated.save(self.image)
+        self.run_import()
+        self.assertEqual(source_document(path)["figures"][0]["status"], "review_required")
+        self.assertEqual(asset.read_bytes(), before)
+        evidence = Path(inspect_source.evidence(path, full_image=True)["image"])
+        renewed = inspect_source.review_figure(path, art["id"], reason="Reviewed changed spread", image=evidence)
+        self.assertNotEqual(renewed["image"], art["image"])
+        self.assertEqual(asset.read_bytes(), before)
+
     def test_manual_illustration_revalidation_persists_after_source_change(self):
         self.run_import()
         evidence = Path(inspect_source.evidence(self.map_path(), full_image=True)["image"])
@@ -563,6 +734,83 @@ class NDLSourceTests(unittest.TestCase):
         inspect_source.review_figure(self.map_path(), figure["id"], reason="Revalidated new capture", image=evidence)
         ocr_images.batch(self.index, self.output, import_dir=self.imports)
         self.assertEqual(source_document(self.map_path())["figures"][0]["status"], "accepted")
+
+    def test_raw_directory_publish_retries_only_transient_windows_denials(self):
+        replace = Path.replace
+        attempts = []
+        denied = PermissionError("Directory temporarily locked")
+        denied.winerror = 5
+
+        def replace_locked(path, destination):
+            if path.name == "result":
+                attempts.append(destination)
+                if len(attempts) == 1 or destination.name.startswith("p00013-"):
+                    raise denied
+            return replace(path, destination)
+
+        with patch.object(Path, "replace", replace_locked), patch.object(ocr_images.time, "sleep"):
+            rows = self.run_import()
+        self.assertEqual([row["status"] for row in rows], ["imported", "failed"])
+        self.assertEqual(attempts[0], attempts[1])
+        self.assertLessEqual(len(attempts), 6)
+        self.assertFalse(attempts[-1].exists())
+        self.assertEqual([row["status"] for row in self.run_import()], ["cached", "imported"])
+
+    def test_capture_hash_is_checked_before_ocr_and_bound_export(self):
+        self.run_import()
+        _, _, manifest = self.project()
+        self.bind_inventory(manifest)
+        index = read_json(self.index)
+        from source_files import file_digest
+        index["pages"][0]["image_sha256"] = file_digest(self.image)
+        save_json(self.index, index)
+        before = self.map_path().read_bytes()
+        Image.new("RGB", (200, 120), "red").save(self.image)
+        rows = self.run_import()
+        self.assertTrue(all(row["status"] == "failed" and "capture bytes changed" in row["detail"] for row in rows))
+        self.assertEqual(before, self.map_path().read_bytes())
+        for partial in (False, True):
+            with self.assertRaisesRegex(ValueError, "source capture changed"):
+                build_epub.build(manifest, self.root / "bad.epub", allow_partial=partial)
+        fresh = self.root / "fresh"
+        rows = ocr_images.batch(self.index, fresh, import_dir=self.imports)
+        self.assertTrue(all(row["status"] == "failed" for row in rows))
+        self.assertFalse((fresh / "source").exists())
+        # Simulate maps regenerated by an older or otherwise unbound ingestion path.
+        unbound = self.root / "unbound.json"
+        del index["pages"][0]["image_sha256"]
+        save_json(unbound, index)
+        ocr_images.batch(unbound, self.output, import_dir=self.imports)
+        _, _, manifest = self.project()
+        self.bind_inventory(manifest)
+        self.assertFalse(validate.read_project(manifest).source_issues)
+        for partial in (False, True):
+            with self.assertRaisesRegex(ValueError, "capture bytes changed"):
+                build_epub.build(manifest, self.root / "bad.epub", allow_partial=partial)
+
+    def test_page_id_and_original_stem_collision_is_rejected(self):
+        other = self.root / "p00012.png"
+        Image.new("RGB", (200, 120), "blue").save(other)
+        pages = [{"id": "p00012", "image": self.image.name, "crop": [0.5, 0, 1, 1]},
+                 {"id": "p00013", "image": other.name, "crop": [0.5, 0, 1, 1]}]
+        native(self.imports / "p00012", size=(200, 120))
+        for order in (pages, pages[::-1]):
+            save_json(self.index, {"schema_version": 1, "pages": order})
+            for only in (None, ["p00013"]):
+                rows = ocr_images.batch(self.index, self.output, import_dir=self.imports, only=only)
+                selected = [row for row in rows if only is None or row["id"] in only]
+                self.assertTrue(all("Ambiguous" in row["detail"] for row in selected))
+
+    def test_targeted_cached_run_persists_trailing_stale_rows(self):
+        self.run_import()
+        index = read_json(self.index)
+        index["pages"][1]["crop"] = [0, 0, 0.4, 1]
+        save_json(self.index, index)
+        rows = ocr_images.batch(self.index, self.output, import_dir=self.imports, only=["p00012"])
+        report = self.output / "ocr-results.json"
+        self.assertEqual(read_json(report)["pages"], rows)
+        self.assertEqual(read_json(report)["coverage"]["processed"], 1)
+        self.assertEqual(inspect_source.status(report)["processing_failures"][0]["status"], "stale")
 
     def test_ambiguous_original_stem_import_is_rejected(self):
         second = self.root / "other" / "spread.png"
@@ -651,6 +899,7 @@ class NDLSourceTests(unittest.TestCase):
                   "units": [{"id": "u01", "kind": "text", "locator": "p12"}],
                   "batches": [{"id": "b01", "section": "c01", "title": "第一章", "path": "reviewed/01.json"}]})
         epub = self.root / "book.epub"
+        manifest = self.publish_review(manifest)
         cli("build_epub.py", manifest, epub)
         cli("validate.py", manifest, "--epub", epub, "--require-complete")
         accepted, exported = batch.read_bytes(), epub.read_bytes()

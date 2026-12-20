@@ -17,6 +17,47 @@ Coverage includes independent loading checks, pointer clearance, unnumbered iden
 
 The fidelity review regressions exercise draft integrity, exact receipt coverage, atomic publication, resume across illustration and blank batches, and reopening stale source references. The CLI test stages an edit, publishes two batches, builds and verifies an EPUB, then checks that a source correction prevents replacing it.
 
+## Integrity implementation verification
+
+The integrity branch was checked on Windows with Python 3.13.5 and Pillow 13.0.0. Each phase ran the full suite and added targeted regression fixtures.
+
+| Phase | Full-suite result | Experiment |
+| --- | --- | --- |
+| Capture identity and OCR | 111 passed | Changed PNG rejection, native filename collision, trailing stale report row |
+| Review evidence and artwork | 113 passed | Moved OCR line and changed spread crop with byte-identical prior asset |
+| Fidelity publication | 115 passed | Missing flag, changed target after review, rejected editorial regression |
+| Source coverage | 118 passed | Reference alias, swapped skips, two-file preview and relocation |
+| OCR recovery | 120 passed | Archived orphaned decision, complete export from a manually transcribed page |
+| Reader capture | 125 passed | Simulated document switch, ambiguous versus blank spread, interrupted save and resume |
+| EPUB and editorial | 128 passed | Extra visible content, glossary across a block boundary, no Pillow |
+| Documentation and performance | 128 passed | Offline OCR, EPUBCheck, Sumatra, and inventory audit benchmark |
+
+The standard-library run reported 43 tests with four optional image modules skipped. The skill frontmatter validator and `git diff --check` also passed.
+
+An authored three-line Japanese page went through official NDLOCR-Lite 2.0.0, strict source preparation, a published fidelity receipt and EPUB export. OCR matched the three expected lines. The first pass took 10.049–12.952 seconds over two local runs and the cached pass took 0.372–0.374 seconds. EPUBCheck 5.4.0 reported zero errors or warnings. The Sumatra render displayed the heading and all three translated paragraphs. Tesseract correctly recognized the authored labels 7, 42 and 108.
+
+On 220 synthetic page maps, 44 batches and 3,512 accepted passages, the corrected inventory audit measured a 2,476.1 ms median without either optimization, 2,089.8 ms with cached membership sets and 501.8 ms with sets and per-audit path reuse. Each variant ran three times in rotated order. All variants agreed on the valid fixture and returned the same findings for the combined source text, coverage, duplicate and order errors. These timings measure only the audit.
+
+A second audit fixture checked 500, 1,750, 3,512 and 7,024 text paragraphs. At 7,024 paragraphs the median was 4,193.6 ms without either optimization and 64.9 ms with both. The variants agreed on omitted, duplicated, reordered and skipped passages. A subsequent edit and a project move were both picked up by fresh audits.
+
+An installed copy of the screenshot example also produced a verified full EPUB from a synthetic native triplet. An independent installed-copy test followed the two-file example, built a preview, relocated the project, and resumed to a complete export. Both EPUBs passed EPUBCheck with zero errors or warnings. Appending a paragraph failed strict validation and a rebuild to the same destination preserved all 16 checked file hashes.
+
+## Final review and live Volume VIII experiment
+
+The final review added three regression tests. The full suite passed **131 tests** in 25.598 seconds. With site packages disabled, 43 tests ran in 13.219 seconds with four optional modules skipped. The skill validator and whitespace checks passed. Synthetic tests cover line IDs missing from an otherwise valid evidence rectangle, overlapping or unprotected logical pages, crops that round to zero pixels, and both transient and persistent Windows directory move failures.
+
+The live test used a purchased Japanese ebook in BookWalker on Brave for Windows. The bundled 2578 × 1398 profile produced 2044 × 1236 frames. A guarded sample confirmed the cover and the test stopped deliberately after the second view. Resuming from that view reached **363/363** with 188 distinct saved frames. A completed resume verified the frame hashes and geometry, stayed at the terminal counter and left the index byte-identical. Contact sheets showed 13 single views and 175 two-page views. No repeated nonblank spread alerts fired. The final single-pass conversion produced a byte-identical 363-page logical index.
+
+NDLOCR-Lite 2.0.0 ran on CPU in batches of up to 32. The initial pass processed 361 pages. Windows denied two staged raw directory moves. Retrying just those pages brought processing to **363/363** and preserved the previous 1,444 raw files and 726 source and evidence files byte-for-byte. A separate replay of all 363 raw directories with the bounded retry encountered one Windows denial, recovered automatically and matched every original file hash.
+
+A full OCR cache replay completed in 22.26 seconds without inference. All 1,452 raw files and 730 source and evidence files matched their pre-replay hashes.
+
+The screen ran after the two-page review below. Across 7,785 detected lines it flagged 202 lines for review and reported 35 additional findings, spanning 81 distinct pages in total. It produced 54 split comparisons. Cached screening reproduced the same findings on all pages. These counts describe the review queue. They do not measure recognition accuracy or prove that all printed content was detected.
+
+The translation and export experiment covered **pages 10–11**. Reading the original spread exposed two OCR character substitutions, question mark normalization and a running header. The corrected ledger contained 42 references across 32 translated groups and one reasoned skip for the title represented by the section heading. An unreviewed preview was rejected. After screenshot review, the Simplified Chinese excerpt passed validation and EPUBCheck with zero errors or warnings. All three Sumatra pages were visually inspected. Binding that excerpt to the whole volume exposed 7,742 uncovered passages and 14 unresolved artwork candidates. Full export was rejected and the existing EPUB retained its original hash.
+
+Only aggregate observations are published. The full-volume run covers capture, OCR and screening. Translation fidelity was checked only for the excerpt. Live results are specific to this edition, layout and session.
+
 ## Integration evidence
 
 | Area | Observed result |
