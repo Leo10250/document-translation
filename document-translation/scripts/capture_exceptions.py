@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 
 from PIL import Image
-from capture_pages import fingerprint, read_profile, verify_setup, wait_for_frame, write_png
+from capture_pages import fingerprint, read_profile, wait_for_frame, write_png
 from source_files import box, crop, digest, file_digest, identifier, indexed_pages, positive_int, read_json, save_json
 from source_text import area, intersection, relative_path
 from translation_batch import save_once
@@ -24,8 +24,10 @@ def position(value):
 
 def stage(reader, profile, destination, *, reader_position, setup_evidence, timeout=30, read_label=None):
     position(reader_position)
-    frame = wait_for_frame(reader, profile, {}, read_label, timeout=timeout, identity_pending=True)
-    verify_setup(frame, profile, setup_evidence)
+    if setup_evidence is None:
+        raise ValueError("Review a clean setup image before staging an exception")
+    frame = wait_for_frame(reader, profile, {}, read_label, timeout=timeout, identity_pending=True,
+                           setup_evidence=setup_evidence)
     image = destination.parent/f'{destination.stem}-{fingerprint(frame)[:16]}.png'
     write_png(image, frame)
     record = {'schema_version': 1, 'status': 'identity_pending', 'profile': profile,
