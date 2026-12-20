@@ -2,9 +2,63 @@
 
 Use this stage when the requested source has a gap and a visible reader or a saved capture can supply it. Check text selection or a supported export first. Reuse indexed screenshots before opening the reader. Capture only the requested document in the selected window.
 
+## Capture a whole ebook in Brave
+
+On Windows, use `counter` when the reader exposes one standalone `current/total` text element in its accessibility tree. The script reads it directly through Windows UI Automation. It handles the cover, single pages, illustrations, spreads and unnumbered end matter in one pass. Install the dependencies once in the Python environment used for capture.
+
+```powershell
+python -m pip install Pillow comtypes
+```
+
+Open the book at position 1. Run this from the repository root for each new book. Switch to the intended Brave tab during the countdown, park the pointer in the far outer margin and leave the reader in the foreground.
+
+```powershell
+python -B .\document-translation\scripts\capture_pages.py counter --arm-seconds 8
+```
+
+The default [Brave layout](brave-reader.json) was calibrated on a maximized window measuring 2578 × 1398 physical pixels including borders, with the bookmarks bar visible and Left advancing. The script checks window dimensions. Confirm zoom, toolbar layout and the forward key when changing displays or reader settings.
+
+The script verifies the foreground process is Brave, locks onto the exact window title, and prints the selected book folder. Look under `~/Documents/BookCaptures/<title> - <fingerprint>/` for `index.json` and `screenshots/`. Use `--output-root "D:\Books"` to change the parent folder. Keep the same root to resume. A completed book is verified without recapturing it.
+
+The folder name preserves Japanese text and replaces Windows filename characters. Its short suffix uses the full title and a fingerprint of BookWalker's content ID. Other readers use the document address excluding its fragment. A changed title or a changing address on those readers may produce a new folder. For an unstable title or address, use the explicit index form below. The index stores the title and a digest of the document identity.
+
+For a different layout, copy the JSON below and adjust the region, page slots and key once. Each slot needs only a `crop` for pointer clearance, stability and independent loading checks. The entire saved frame is retained. Add `window_size` as a pair of physical pixel dimensions to require a matching window.
+
+```json
+{
+  "layout": "brave-reader",
+  "advance_key": "left",
+  "region": [0.10357, 0.10944, 0.89643, 0.99356],
+  "pages": [
+    {"crop": [0.5, 0, 1, 1]},
+    {"crop": [0, 0, 0.5, 1]}
+  ],
+  "loading_gray": [150, 170],
+  "pointer_guard": true
+}
+```
+
+Pass just the profile for automatic book detection. This form ignores any saved `window_title` when selecting a book.
+
+```powershell
+python -B .\document-translation\scripts\capture_pages.py counter .\profile.json --arm-seconds 8
+```
+
+To choose a specific index yourself, add `window_title` with a narrow title fragment to your profile and pass both paths. Use this form for older manually named indexes.
+
+```powershell
+python -B .\document-translation\scripts\capture_pages.py counter .\profile.json "$HOME\Documents\BookCaptures\BookOne\index.json" --arm-seconds 8
+```
+
+The command detects the total automatically. Optionally use `--total 351` to check a known total, `--setup-evidence cover.png` to match a reviewed starting view, and `--timeout 45` to allow slower loads. The default wait is 30 seconds per view. Run from a desktop session that can read the browser accessibility tree and send page-turn keys. In a restricted agent sandbox, either operation can fail even when screenshots work.
+
+The script waits for a counter change of one or two positions and for stable, changed source pixels. It checks the position again before accepting the view, verifies the PNG, commits the index and rechecks the counter before turning. It stops on conflicting counters, unexpected jumps, changed totals or a stalled view. If interrupted, rerun the same command with the same profile and index on the last saved view or the following view. Match any setup evidence to the current screen. Resume verifies stored hashes and geometry. A completed index is checked and returned without turning.
+
+Find the full-resolution PNGs in `screenshots/` beside the index. Each `rows` entry records the previous and current reader positions, relative filename, PNG hash and protected source hash. For example, `reader-007.png` may contain positions 6 and 7. Check `complete`, the final `reader_position` against `reader_total`, and inspect the opening and closing views. Keep this screenshot log for resume. Before document OCR, make a separate version 1 `pages` index using the reviewed logical IDs, crops, kinds and reading order described in [ingest-and-ocr.md](ingest-and-ocr.md). A reader position alone cannot establish a printed number or whether artwork spans both slots.
+
 ## Choose an adapter and pilot
 
-Use the host's browser controls if they can identify the reader and return a complete page. The optional Windows adapter uses a visible foreground window, a normal page key, Pillow, and Tesseract for digit labels. It works independently of the browser brand. Confirm that the process can capture the chosen desktop. Use manual captures or the host's own browser controls if the window is inaccessible, the OS differs, or labels are unreliable.
+The Windows adapter uses a visible foreground window, a normal page key and Pillow. Use `counter` for a reader with a reliable public position or `run` with Tesseract for printed labels. Confirm that the process can capture the chosen desktop. Use manual captures or the host's browser controls when the adapter cannot access the window or verify navigation.
 
 Choose one stable layout. Check the page-turn key with an adjacent turn and return, the order of a spread, and a sample with a loading panel or single page when possible. A foreground browser can still direct keys to its address bar or tabs; verify that the source actually turns. Use supported focus navigation (such as F6 in a verified browser) if necessary. Accessibility focus metadata and a toolbar remaining in the tree do not prove keyboard content focus or a visible button. Set a narrow title fragment specific to the intended reader.
 
@@ -12,11 +66,11 @@ Default to a supported keyboard shortcut after verifying its actual effect. Brow
 
 Park the whole pointer/automation halo outside every source and label region through a supported host operation. Allow clearance: a pointer just outside the source can still cast an overlay onto it, and the top screen edge can summon a fullscreen exit control. Have the user park it only when the host has no supported operation. Inspect the actual saved pilot pixels; both host screenshots and Pillow captures can contain automation overlays. Do not hide the global OS cursor or crop source margins to conceal it.
 
-After setup or resumption, save and actually view a clean calibration PNG of the current source. Pass it as `--setup-evidence` below. The startup comparison requires matching geometry and exact source/label pixels before saving or advancing, while ignoring unused outer margins. Stable frames alone can contain a static fullscreen toast; a fixed delay is not evidence that it disappeared. This check verifies the reviewed setup, not every later page's freedom from overlays.
+When calibrating a new layout, save and view a clean PNG of the current source using `sample`. Pass it as `--setup-evidence` for numbered capture or to check the starting view in counter mode. The startup comparison waits for the exact reviewed source and label pixels. A geometry change stops the run. A fixed delay cannot establish that a fullscreen notice has disappeared. Inspect the sample and check for new overlays if the display changes.
 
 Use a short capture/OCR pilot to discover layout or recognition problems, then bulk capture with structural checks. Targeted inspection during acquisition is justified by an identified exception, loading ambiguity, or a failed pilot. It is not a requirement to OCR and visually reread every page before the next capture. Resume capture after the affected configuration is verified.
 
-## Configure the Windows adapter
+## Verify printed page numbers with the Windows adapter
 
 Save a project-local JSON profile. These coordinates illustrate the format. Calibrate on a sample from the actual reader.
 
@@ -37,7 +91,8 @@ Save a project-local JSON profile. These coordinates illustrate the format. Cali
 }
 ```
 
-- `region` is relative to the window. Page `crop` and `label` are both relative to the **saved frame**, using normalized `[left, top, right, bottom]` coordinates. Configure one slot for single pages and two for spreads, in reading order. Include the entire page in the crop. Keep the label crop tight.
+- `region` is relative to the window. Page `crop` and `label` are both relative to the **saved frame**, using normalized `[left, top, right, bottom]` coordinates. Configure one slot for single pages and two for spreads, in reading order. Include the entire page in the crop. Leave unrelated toolbars and changing outer margins outside the page and label boxes.
+- Fit each `label` around the full range of printed numbers with a small clear border. Check single-, double- and triple-digit positions when available. A running title can move closer to a short number and look like an extra digit. Exclude as much of it as possible without clipping the number.
 - Use `left`, `right`, `pageup`, or `pagedown`. Use `--observe` when the user turns pages. If a numbered spread has only one printed page and a white opposite side, map its starting printed number to its zero-based slot in `single_pages`.
 - Set `loading_gray` to the measured neutral-gray loading range where useful. Leave it out for other readers. Review important artwork at full spread size.
 - `pointer_guard` defaults to enabled for the Windows adapter. It checks physical window-relative pointer coordinates before and after each grab against all source/label regions expanded by `pointer_padding` (default 96 physical pixels). Calibrate clearance for the observed halo/display. It does not detect arbitrary overlays, pointer motion that occurs entirely between samples, or a stale halo elsewhere. Other adapters must expose equivalent coordinates to enable this check; explicitly enabling it without that capability fails. A profile change requires a new index.
@@ -49,7 +104,16 @@ python -B <skill-dir>/scripts/capture_pages.py run <profile.json> <capture-index
 
 Focus the reader during the countdown. Open the first requested page for the pilot. The loop verifies stable content and each expected printed label, rechecks the window, saves and decodes the image, and commits its index before sending the next key. Both pages are saved when the final page falls inside a spread. Extend the same run with a larger `--last` after checking its pilot images.
 
-## Unnumbered or uncertain identity
+## Automatic recovery
+
+Existing profiles use these checks automatically. `--timeout` sets the wait per spread (default 30 seconds). Retries share that time and never send another page-turn key.
+
+- The page crops and label boxes must match exactly on two consecutive grabs and again after verification. Changes outside those boxes are ignored. The PNG and its hash still cover the full final frame. The same stability rule applies to pending captures.
+- If the pointer enters a protected area, park it clear of the page and wait. Capture restarts the stability check after it clears. A temporary startup overlay can also clear within the wait. Loss of focus, an unexpected window or geometry change, and save failures still stop capture.
+- The first numeric read scales the digits to a consistent height and adds a clear border. A miss triggers up to three other reads of the same label using the full crop, different sizes and Tesseract segmentation modes. If numeric results conflict, two reads must agree on the expected number before another number repeats. Empty reads cast no vote. A Tesseract process timeout gets one retry on freshly checked pixels if time remains.
+- A stalled reader remains on the last saved spread. Check keyboard focus and the page-turn key. If OCR fails, the timeout includes the slot, expected page and readings. Inspect that label crop for clipping or nearby title text. Never fill an unreadable slot from the facing number alone.
+
+## Unnumbered or uncertain identity in a numbered run
 
 A missing number neither classifies a page nor proves its identity. For a known unnumbered cover, foldout, mixed page or divider, use the explicit nonadvancing pending path rather than repeated numeric OCR or weakened numbered checks. It retains stable final-frame, independent loading, focus, geometry, pointer and durable-save checks. The public reader counter may change before the source pixels finish loading; verify both.
 
@@ -75,7 +139,7 @@ Use one or two explicit, nonoverlapping logical crops inside the protected profi
 
 Acceptance binds the image, profile, geometry and neighbor hashes. Reaccepting the same decision is idempotent; changed decisions/evidence, duplicate IDs, incompatible geometry, overlapping logical pages and contradictory navigation fail. Keep the exception index separate from numbered runs. Appending exceptions requires the previous accepted exception frame as the verified `before` image/position; use a separate index across intervening numbered spans. Compose indexes into the source inventory in verified overall order, retaining every original image and review. Do not claim complete scope from these local joins alone. Return to the first unindexed numbered spread and resume the original numbered index with a newly viewed clean setup sample.
 
-## Resume a capture
+## Resume a numbered capture
 
 Reopen at the first unindexed page and keep the initial `--first` and profile. View a new clean setup sample for that position. If the reader is on the last accepted spread, use `--advance-from-last` with a sample of that predecessor to verify it and turn once. With `--observe`, watch for the saved-page confirmation before each manual turn.
 
