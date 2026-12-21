@@ -1,23 +1,23 @@
 # Reduce OCR review work while preserving source coverage
 
-Implemented on `ocr-review-efficiency` from the integrity revision `4611557`. The Volume VIII replay used the conservative proposal. The opt-in policy can be evaluated on new material before changing workflow defaults. See [the integrity implementation](IMPLEMENTATION_PLAN.md) and [the validation record](VALIDATION.md#volume-viii-ocr-review-improvements).
+Implemented on `ocr-review-efficiency` from the integrity revision `4611557`. The replay used the conservative proposal. The opt-in policy can be evaluated on new material before changing workflow defaults. See [the integrity implementation](IMPLEMENTATION_PLAN.md) and [the validation record](VALIDATION.md#ocr-review-improvements).
 
 **Release decision.** Reduce the time needed to reach a verified result. Count recovery, reopened work and new checks. A shorter queue alone cannot justify hiding a finding. Keep reading originals during translation and preserve the separate screenshot fidelity review.
 
 ## Starting evidence and targets
 
-I reran the baseline suite (131 tests passed) and replayed the frozen screen with all 363 maps cached. Both finding arrays matched the saved report in order. This baseline includes the existing decisions on pages 10–11. Preserve them for comparison.
+The baseline suite passed 131 tests. With every map cached, both finding arrays matched the saved report in order. Preserve the existing review decisions for comparison.
 
 | Input | Observed result | What to protect |
 |---|---|---|
-| 188 frames, 363 logical pages | 237 findings on 81 pages, including 202 line alerts | One physical frame can supply multiple pages |
+| Baseline screen | 237 findings on 81 pages, including 202 line alerts | One physical frame can supply multiple pages |
 | 168 structural alerts | 33 wrong readings, 124 text matches, 11 clipped fragments | A correct reading can still require a scope or placement decision |
 | 12 short columns | 10 omissions, one punctuation error, one match | Review all 12 |
 | 22 repetition alerts | One omission with duplication, one punctuation error, 20 matches | Keep both errors visible |
 | 35 attention items | 11 redundant fallbacks, 21 useful layout checks, three invalid blocks | Preserve the 24 independent checks |
 | 53 additional repetition comparisons | Five discrepancies below the existing threshold | Surface all five alongside the two flagged errors |
 
-There are **46 erroneous original lines**, including 11 omissions. Seven are misread running titles whose proper disposition is verified exclusion. The other 39 must remain independently locatable for review or have a verified resolution. The five extra errors bring the known line-level test set to **51**. Count the 11 clipped fragments separately. Page-level detector misses such as the missing subheading on page 8 have no line ID and need their own coverage assertions.
+There are **46 erroneous original lines**, including 11 omissions. Seven are misread running titles whose proper disposition is verified exclusion. The other 39 must remain independently locatable for review or have a verified resolution. The five extra errors bring the known line-level test set to **51**. Count the 11 clipped fragments separately. Page-level detector misses such as missing subheadings have no line ID and need their own coverage assertions.
 
 ### Queue projections on unchanged captures
 
@@ -29,15 +29,15 @@ There are **46 erroneous original lines**, including 11 omissions. Seven are mis
 | Extend retries to shorter columns, retain 20:1 aspect ratio | **190** | **51** | **54** | Recommended first trial, simulation |
 | Extend to all 75 studied repetitions | 186 | 48 | 50 | More permissive simulation |
 
-The last three rows are alternatives starting from the same title decisions. Each brings nine low-distance cases into review. The 20:1 trial defers 16 previously flagged matches. The wider trial defers 20. Four matches on pages 90, 199, 310 and 344 fall below 20:1. Keep those four visible initially. The maximum incremental benefit observed from relaxing that guard is four checks. The simulations use the reviewed comparison set and do not account for every production safeguard. Report any divergence by item.
+The last three rows are alternatives starting from the same title decisions. Each brings nine low-distance cases into review. The 20:1 trial defers 16 previously flagged matches. The wider trial defers 20. Four matches fall below 20:1. Keep those four visible initially. The maximum incremental benefit observed from relaxing that guard is four checks. The simulations use the reviewed comparison set and do not account for every production safeguard. Report any divergence by item.
 
 One grouped task means one page view for all structural and attention items on that page, or one separate short/repetition column. Count the title sheet, preflight, exceptions, individual decisions and follow-up views separately. The original workflow did not measure 86 actual tasks. The 186-row scenario represents 21.5% fewer findings and 40.7% fewer flagged pages. Neither percentage measures time saved.
 
 ## Set up the evaluation before phase 1
 
-1. **Freeze two independent comparisons.** Keep an immutable copy of the saved report, ordered index, maps, decisions, raw outputs, image hashes and cache identities. Run each variant in a separate working directory. Maintain a fixed-input run for queue attribution and a repaired-input run with the wider page 360 for end-to-end quality. Never mix the two denominators.
+1. **Freeze two independent comparisons.** Keep an immutable copy of the saved report, ordered index, maps, decisions, raw outputs, image hashes and cache identities. Run each variant in a separate working directory. Maintain a fixed-input run for queue attribution and a repaired-input run with the verified recapture for end-to-end quality. Never mix the two denominators.
 2. **Create an item ledger.** Join the private audit by page, line or block, reason and source revision. Check the stored image digest and original text. Use page, limit and occurrence for repeated page issues. Fail on missing, duplicate or ambiguous joins. Link old and new geometry by visually checked regions for recaptures. For each item record original disposition, proposed action, evidence, whether the reviewer saw it, final text or exclusion, and any reopened work. Every disappeared finding needs an explanation.
-3. **Separate replay from truth.** Use the private `local/viii/audit/` files `findings.csv`, `repetition-study.csv`, `padding-study.csv`, `after-header.json`, `edges.json` and `measures.json` for development only. Read labels after generating candidate decisions. Verify that the experiment never imports the labels into the production path. Preserve exact text for scoring punctuation, glyphs, names and spacing. Also report normalized edit counts using the audit’s NFKC and whitespace convention.
+3. **Separate replay from truth.** Use the private audit files `findings.csv`, `repetition-study.csv`, `padding-study.csv`, `after-header.json`, `edges.json` and `measures.json` for development only. Read labels after generating candidate decisions. Verify that the experiment never imports the labels into the production path. Preserve exact text for scoring punctuation, glyphs, names and spacing. Also report normalized edit counts using the audit’s NFKC and whitespace convention.
 4. **Give CI independent fixtures.** Reuse [the native fixture helpers](tests/ndl_fixtures.py), generated images, mock readers and recognizer doubles. Add a small local evaluation driver outside the installed skill that takes explicit input and output paths, emits aggregate JSON and a private change ledger, and refuses to overwrite source files. Keep book images, OCR, identifiers and per-book thresholds out of tracked fixtures and published reports.
 5. **Pre-register a fresh test.** Reserve an authorized unseen volume and a different rendering size. Freeze the policy and record the configuration before opening its labels. Have an independent reader mark content, order, omissions, true repetitions, scope and clipping from images without seeing the alerts. Resolve disagreements against the originals. Audit every proposed exclusion and deferral, plus matched unflagged pages and full-page coverage. Where feasible transcribe the entire held-out span. State exactly what was sampled. Keep synthetic injected errors separate from natural errors.
 
@@ -59,20 +59,20 @@ One grouped task means one page view for all structural and attention items on t
 
 **Tests.** Extend [counter tests](tests/test_counter_capture.py) and [source-stage tests](tests/test_source_stages.py). Cover white margins, one dust pixel, black borders, legitimate bleed, text touching each side, blank pages, two logical crops from one spread, mixed frame sizes, stale hashes, failed recapture and resumed runs. Verify one frame warning, unchanged indexes and no unintended navigation.
 
-**Experiment and gate.** Replay 188 frames. The original jacket should be the lone lateral contact at the recorded threshold, with 86.812% on each edge. Verify the 11 near-edge lines independently. Compare the 2044 × 1236 original with the central region of the 2560 × 1236 recapture at offset 258. Check ten biography lines, design credit and neighboring artwork. On unseen images, inject known crops at several depths and measure detection and false alarms separately for prose and art. Count time through successful recovery versus late discovery. Pass only if the known loss is caught before OCR, all 11 fragments are accounted for after recovery and intact art is recoverable. If spurious warnings cost more than they save, keep the measurement available on demand.
+**Experiment and gate.** Replay the original captures. Check each near-edge line independently. Match the overlapping pixels of the original and wider capture, then verify all recovered text and neighboring artwork. On unseen images, inject known crops at several depths and measure detection and false alarms separately for prose and art. Count time through successful recovery versus late discovery. Pass only if the known loss is caught before OCR, all 11 fragments are accounted for after recovery and intact art is recoverable. If spurious warnings cost more than they save, keep the measurement available on demand.
 
 ## Phase 2 — Verify repeated running titles together
 
 **Scope.** Add a group preview and explicit apply operation to [inspect_source.py](document-translation/scripts/inspect_source.py). Reuse its evidence and line-review functions. Recompute layout through [source_screen.py](document-translation/scripts/source_screen.py).
 
-1. Propose candidates in logical-page coordinates. Begin with the observed top 3%, width at least 10% and width over eight times height. Group exact grayscale title patches within an edition and rendering. Derive the patch from a reviewed exemplar and a clear folio gap. Leave ambiguous, rotated, unmatched and changed strips for individual inspection. The observed 271 × 16 patch is a calibration result.
+1. Propose candidates in logical-page coordinates. Begin with the observed top 3%, width at least 10% and width over eight times height. Group exact grayscale title patches within an edition and rendering. Derive the patch from a reviewed exemplar and a clear folio gap. Leave ambiguous, rotated, unmatched and changed strips for individual inspection.
 2. Show every complete strip at native resolution with neighboring context, page ID, current disposition and optional folio. Include unflagged candidates. Require explicit selection of verified members, allow exceptions and retain the decision reason. A matching suffix or detector label alone cannot exclude anything.
 3. Generate ordinary original-image evidence for each selected line. Validate the manifest, selection, source hash, current text, bounds, raw key and prior status before writing. Never use the assembled sheet as proof for individual crops. Apply through existing line decisions, checkpoint per map and return an explicit partial-completion list on interruption. Revalidate before resume and skip only matching verified decisions.
 4. Rescreen all affected maps and compare passages, inventory and neighboring revisions. Remove a layout fallback only when its underlying reason disappears or existing full-page evidence clears it. Preserve independent blockers, including stale decisions.
 
 **Tests.** Extend [improvement tests](tests/test_improvements.py) and [source tests](tests/test_ndl_source.py). Use identical title pixels with different OCR, varying folios, changed numerals, shifted crops, extra adjoining prose, chapter headings, a scene divider, duplicate line IDs across input files, and an interrupted group. Assert that preview has no side effects, unselected lines survive, tampered selections fail, and stale evidence reopens the affected item.
 
-**Experiment and gate.** Compare individual review with one full-strip sheet on copies of the 363 maps. Reproduce 35 inspected strips, one valid prior exclusion, 29 flagged and five silently included headers. Confirm all seven numeral errors were excluded with evidence. Expect 34 new decisions, 29 fewer structural alerts and 11 fewer layout fallbacks, yielding 197 findings on 56 pages. Preserve all five known false header labels on pages 113, 188, 268, 344 and 353. Require zero content exclusions and less active review time including sheet setup, exceptions and verification. If grouping is ambiguous, fall back to individual review.
+**Experiment and gate.** Compare individual review with one full-strip sheet on copies of the source maps. Reproduce 35 inspected strips, one valid prior exclusion, 29 flagged and five silently included headers. Confirm all seven numeral errors were excluded with evidence. Expect 34 new decisions, 29 fewer structural alerts and 11 fewer layout fallbacks, yielding 197 findings on 56 pages. Preserve all five known false header labels. Require zero content exclusions and less active review time including sheet setup, exceptions and verification. If grouping is ambiguous, fall back to individual review.
 
 ## Phase 3 — Retain meaningful repetition discrepancies
 
@@ -86,7 +86,7 @@ One grouped task means one page view for all structural and attention items on t
 
 **Tests.** Extend [improvement tests](tests/test_improvements.py) and [batch tests](tests/test_translation_batch.py). Cover distances 0, 1, 4 and 5, a duplicated clause hiding an omission, intentional repetition, historical glyphs, a missing exclamation, mutually agreeing wrong quotes, split dialogue, revised order, threshold boundaries, absent weights, empty segments, tampered caches and overlapping signals. Retain a legacy-policy test and add an explicit test for safe fallback.
 
-**Experiment and gate.** Score the same 75 cases against the frozen visual references. The two structural repetitions on page 77 remain outside this comparison. The two previously reviewed page 10 controls retain their decisions. Run each arm through the actual screen during implementation.
+**Experiment and gate.** Score the same 75 cases against the frozen visual references. The two structural repetitions remain outside this comparison. The two previously reviewed controls retain their decisions. Run each arm through the actual screen during implementation.
 
 | Policy on these 75 cases | Checks | Known errors caught | Missed |
 |---|---:|---:|---:|
@@ -96,7 +96,7 @@ One grouped task means one page view for all structural and attention items on t
 | Any disagreement and quote check, shorter retries at 20:1 | 15 | 7 | 0 |
 | Any disagreement and quote check, broad retry | 11 | 7 | 0 |
 
-Verify page 38’s agreeing wrong quote, page 44’s omission and page 296’s punctuation individually. The preferred trial should reduce 22 alerts to about 15 with zero known misses. Any additional guard that retains more work must be explained. Withhold automatic deferral if any erroneous candidate would be newly hidden in development or independent testing. Keep the safer disagreement warnings available even if shorter-column deferral fails.
+Verify the matching but incorrect quote, the omission and the punctuation error individually. The preferred trial should reduce 22 alerts to about 15 with zero known misses. Any additional guard that retains more work must be explained. Withhold automatic deferral if any erroneous candidate would be newly hidden in development or independent testing. Keep the safer disagreement warnings available even if shorter-column deferral fails.
 
 ## Phase 4 — Offer better readings for short columns
 
@@ -108,7 +108,7 @@ Verify page 38’s agreeing wrong quote, page 44’s omission and page 296’s p
 
 **Tests.** Add deterministic recognizer doubles to [improvement tests](tests/test_improvements.py). Exercise missing clauses, shortened names, a legitimate gap, a split-boundary quote, padding that introduces neighboring ink, cross-page crops, cache collisions between margins, empty output and a candidate that is confidently wrong. Verify that generating, opening and rejecting suggestions leave maps, screen clearance and translations unchanged.
 
-**Experiment and gate.** Compare original, whole crop with margin, plain split and padded split on all 108 studied columns. Report exact matches, edit totals, regressions in originally correct lines, and time to a verified decision. For the 12 short columns, the audit measured 153, 23, 1 and 0 edits respectively. Recheck the extra opening quote on page 101. For the 53 below-threshold controls, padding a split increased edits from 5 to 23, including 18 on page 88. Include these failures in the display test and the earlier 24-page split regression when available. Require 12 visual decisions, recovery of all ten short-column omissions, correct punctuation and an unchanged valid line. Promote the suggestion view only if reviewers finish faster with no extra accepted errors. Retain manual recovery if the time benefit is absent.
+**Experiment and gate.** Compare original, whole crop with margin, plain split and padded split on all 108 studied columns. Report exact matches, edit totals, regressions in originally correct lines, and time to a verified decision. For the 12 short columns, the audit measured 153, 23, 1 and 0 edits respectively. Recheck the extra opening quote. For the 53 below-threshold controls, padding a split increased edits from 5 to 23, including 18 on one line. Include these failures in the display test and the earlier 24-page split regression when available. Require 12 visual decisions, recovery of all ten short-column omissions, correct punctuation and an unchanged valid line. Promote the suggestion view only if reviewers finish faster with no extra accepted errors. Retain manual recovery if the time benefit is absent.
 
 ## Phase 5 — Review related layout findings on one page
 
@@ -121,7 +121,7 @@ Verify page 38’s agreeing wrong quote, page 44’s omission and page 296’s p
 
 **Tests.** Extend [source tests](tests/test_ndl_source.py), [workflow tests](tests/test_workflow.py) and [fidelity tests](tests/test_fidelity_review.py). Verify multiset equality when flattening tasks, including repeated issues. Cover 33+ lines, mixed decisions, one invalid ID, a stale second batch, two coincident advertisement boxes, a figure extending outside the frame, a missing subheading, mixed art and text, a spread with two logical pages and a page with no recognized lines. Check that a thumbnail, an overlay or a few line crops cannot clear a full-page requirement. Compare final maps and independent blockers with ordinary one-item review.
 
-**Experiment and gate.** Start with pages 8, 9, 77 and 360, which contain 120 original findings. Check the page 77 substitution despite two false advertisement boxes. Recover the page 8 subheading and check the postal code and colophon on pages 359 and 361. Preserve all three invalid-block cases and the 21 meaningful coverage checks until individually resolved. Rehearse interruption after the first page 8 batch. Expand to all pages. The conservative queue projects 27 layout views plus 27 column checks. Require every original item to remain traceable, identical final coverage, fewer repeat image opens and lower total active time. If the projection fails, export the flat queue and retain valid completed decisions.
+**Experiment and gate.** Start with the pages that have the most findings. Check substitutions near false advertisement boxes, missing headings and text near the page boundary. Preserve all three invalid-block cases and the 21 meaningful coverage checks until individually resolved. Rehearse interruption after the first batch of 32 decisions, then expand to all pages. For the local replay, pass logical page numbers with `--pages` to `experiments/benchmark_tasks.py` and supply any verified corrections in the audit CSV’s `corrected_text` column. The conservative queue projects 27 layout views plus 27 column checks. Require every original item to remain traceable, identical final coverage, fewer repeat image opens and lower total active time. If the projection fails, export the flat queue and retain valid completed decisions.
 
 ## Release experiment and rollback
 

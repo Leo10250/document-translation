@@ -37,14 +37,14 @@ class EditorialTests(unittest.TestCase):
     def test_glossary_split_across_blocks_is_advisory(self):
         from editorial import check_editorial
         profile = {"schema_version": 1, "glossary": {"entries": [
-            {"source": "ティナーシャ", "target": "缇娜夏", "forbidden": ["蒂娜夏"], "status": "verified"}
+            {"source": "水位計", "target": "水位计", "forbidden": ["水位表"], "status": "verified"}
         ]}, "punctuation": {"ordinary_dialogue": ["「", "」"]}}
-        left = {"source": ["昨日ティナー"], "target": ["昨天，"]}
-        right = {"source": ["シャが来た。"], "target": ["蒂娜夏来了。"]}
+        left = {"source": ["昨日水位"], "target": ["昨天，"]}
+        right = {"source": ["計が届いた。"], "target": ["水位表到了。"]}
         issues = check_editorial(profile, [("chapter", [left, right])])
         self.assertEqual([(i["code"], i["blocking"]) for i in issues], [("glossary_boundary", False)])
         self.assertEqual(check_editorial(profile, [("chapter", [left, {"break": True}, right])]), [])
-        self.assertEqual(check_editorial(profile, [("chapter", [left, {**right, "target": ["缇娜夏来了。"]}])]), [])
+        self.assertEqual(check_editorial(profile, [("chapter", [left, {**right, "target": ["水位计到了。"]}])]), [])
 
     def test_configured_nested_and_spanning_dialogue(self):
         block = {"source":["扉"],"target":["「他说过『快回来』。","但他没回来。」"]}

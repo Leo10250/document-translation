@@ -19,7 +19,7 @@
 
 **First release candidate** — Land changes 1–3 together with their regression tests and migration instructions. They cover all five highest-priority findings. Follow with changes 4–7. Measure change 8 after the order and coverage logic settles. Update the affected guide in each change so the examples stay usable throughout.
 
-The 21 case IDs refer to the local review. The observations below are sufficient to reproduce the intended behavior in tracked tests. The original `REVIEW.md`, `results.txt`, `probes.py`, `pilot.py` and benchmark scripts are in the ignored `local/skill-review-e98478a/` directory on the review machine. Do not make the repository suite depend on that directory.
+The 21 case IDs refer to the original review. Use the observations below to reproduce each case with synthetic fixtures independent of private review files.
 
 ## Test and migration rules for every change
 
@@ -166,7 +166,7 @@ The review changed a target after publication. With the flag omitted, status fou
 
 **Files** — `capture_pages.py`, `windows_reader.py`, `references/capture.md`, `references/brave-reader.json`. Add `tests/test_counter_capture.py` with a fake reader, fake accessibility nodes and a controlled clock. Keep automated tests independent of a live desktop.
 
-- [ ] **C1, setup.** Validate `window_size` as two positive integers and use the same geometry check before sample, automatic and explicit-index counter capture. Support a one-frame sample with the bundled titleless Brave profile through explicit automatic selection. Retain title matching for manual profiles. Sample must use the pointer guard and never send a key. Reject the 200 × 120 fixture under a 2578 × 1398 profile before writing.
+- [ ] **C1, setup.** Validate `window_size` as two positive integers and use the same geometry check before sample, automatic and explicit-index counter capture. Support a one-frame sample with the bundled titleless Brave profile through explicit automatic selection. Retain title matching for manual profiles. Sample must use the pointer guard and never send a key. Reject the 200 × 120 fixture under a mismatched profile before writing.
 - [ ] **C3, identity.** Recompute the active document fingerprint during automatic counter reads, including the final check before saving and the check before turning. Keep the expected identity separate from the latest observation. Stop on a confirmed change even if title, handle and total are unchanged. Retry transient unavailability within the existing deadline without turning. Keep the explicit-index path for unstable addresses. Persist only the fingerprint.
 - [ ] **C2, ambiguous spreads.** Compare each configured page crop independently of label regions. Record changed slots on new rows. Flag an unchanged nonblank half on a two-position advance for visual review before logical indexing. Keep counter completion distinct from logical-page clearance. Do not reject legitimate blank halves, require a universal two-slot change or send another turn to resolve uncertainty. Derive comparisons from existing images when resuming older logs.
 - [ ] Test cover start, one- and two-position turns, unchanged frames, legitimate blanks, a delayed half, multiple counters, total changes, unexpected jumps, identity switches, focus loss, interrupted save and manual navigation during save. Assert exact key counts, committed row counts, valid resume from both permitted positions and zero turns on completed resume.
