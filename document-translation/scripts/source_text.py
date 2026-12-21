@@ -46,6 +46,24 @@ def contains(outer, inner):
     return outer[0] <= inner[0] < inner[2] <= outer[2] and outer[1] <= inner[1] < inner[3] <= outer[3]
 
 
+def check_evidence(document, image, line_id=None, bounds=None):
+    record = read_json(image.with_suffix(".json"))
+    source = document["source"]
+    if (record["page_id"] != document["page_id"]
+            or record["source_sha256"] != source["image_sha256"]
+            or record["pixel_digest"] != source["pixel_digest"]
+            or record["evidence_sha256"] != file_digest(image)):
+        raise ValueError("Evidence does not match this source capture")
+    if line_id:
+        line = next((line for line in document["lines"] if line["id"] == line_id), None)
+        if (line_id not in record["lines"] or not line or not line["bbox"]
+                or not contains(record["bbox"], line["bbox"])):
+            raise ValueError("Evidence does not contain the current source line")
+    if bounds and not contains(record["bbox"], bounds):
+        raise ValueError("Evidence does not contain the requested region")
+    return record
+
+
 def raw_outputs(stem):
     """Validate the complete native image-output triplet, including cross-file text."""
     stem = Path(stem)
@@ -233,7 +251,7 @@ def refresh(document):
     if page_review:
         if page_review["pixel_digest"] == document["source"]["pixel_digest"] and page_review["raw_key"] == document["raw_key"]:
             document["kind"] = page_review["kind"]
-            if not passages and page_review["kind"] in ("blank", "illustration"):
+            if not passages and (page_review["kind"] in ("blank", "illustration") or page_review.get("supplement")):
                 document["issues"] = [issue for issue in document["issues"] if issue["code"] != "empty_page"]
         else:
             document["issues"].append({"code": "stale_page_review", "blocking": True, "detail": "Page classification needs revalidation"})
@@ -283,6 +301,34 @@ def source_document(path):
         except (OSError, KeyError, ValueError):
             document['issues'].append({'code': 'stale_order_evidence', 'blocking': True,
                                        'detail': 'Reading-order evidence changed or is unavailable'})
+    page_review = document.get("page_review", {})
+    if page_review.get("supplement"):
+        try:
+            if document["passages"]:
+                raise ValueError("OCR now recognizes passages; reconcile with the transcript")
+            transcript = path.parent / page_review["supplement"]
+            if file_digest(transcript) != page_review["supplement_sha256"]:
+                raise ValueError("Transcript changed")
+            record = check_evidence(document, path.parent / page_review["evidence"], bounds=document["source"]["crop_box"])
+            if record["evidence_sha256"] != page_review["evidence_sha256"]:
+                raise ValueError("Page evidence changed")
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+            document["issues"].append({"code": "stale_transcript_review", "blocking": True,
+                                       "detail": f"Recheck the full-page transcript: {exc}"})
+    for line in document["lines"]:
+        decision = document.get("reviews", {}).get(line["id"])
+        if not decision or line["id"] in document["stale_reviews"]:
+            continue
+        try:
+            image = path.parent / decision["evidence"]
+            record = check_evidence(document, image, line["id"] if line["bbox"] else None,
+                                    bounds=None if line["bbox"] else document["source"]["crop_box"])
+            if record["evidence_sha256"] != decision["evidence_sha256"]:
+                raise ValueError("Saved evidence hash changed")
+        except (OSError, ValueError, KeyError, TypeError, IndexError):
+            document["stale_reviews"].append(line["id"])
+            document["issues"].append({"code": "stale_line_evidence", "blocking": True,
+                                       "detail": f"Recheck evidence for {line['id']}"})
     return document
 
 
@@ -292,6 +338,24 @@ def relative_path(path, root):
         return Path(os.path.relpath(path, root)).as_posix()
     except ValueError:  # Different Windows drives cannot have a relative path.
         return path.as_posix()
+
+
+def paragraphs(text):
+    return [part.strip() for part in re.split(r"\n[ \t]*\n+", text.strip()) if part.strip()]
+
+
+def reference_identity(reference, root, resolved_paths=None):
+    filename = reference["file"]
+    if resolved_paths is None:
+        path = (root / filename).resolve()
+    else:
+        key = (root, filename)
+        if key not in resolved_paths:
+            resolved_paths[key] = (root / filename).resolve()
+        path = resolved_paths[key]
+    if "passage" in reference:
+        return str(path), reference["passage"]
+    return str(path), reference["block"]
 
 
 def reference_issue(reference, root, cache=None):
@@ -323,7 +387,7 @@ def reference_issue(reference, root, cache=None):
         else:
             key = ("text", path)
             if key not in cache:
-                cache[key] = [p.strip() for p in re.split(r"\n[ \t]*\n+", path.read_text(encoding="utf-8-sig").strip()) if p.strip()]
+                cache[key] = paragraphs(path.read_text(encoding="utf-8-sig"))
             blocks = cache[key]
             index = reference["block"] - 1
             if index < 0 or index >= len(blocks) or digest(blocks[index]) != reference["revision"]:

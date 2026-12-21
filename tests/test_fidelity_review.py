@@ -79,6 +79,10 @@ class FidelityReviewTests(unittest.TestCase):
         line = document['lines'][line_index]
         evidence = self.root / 'source-crop.png'
         evidence.write_bytes(b'fixture evidence')
+        save_json(evidence.with_suffix('.json'), {'page_id': document['page_id'],
+                  'lines': [item['id'] for item in document['lines']],
+                  'bbox': document['source']['crop_box'], 'source_sha256': document['source']['image_sha256'],
+                  'pixel_digest': document['source']['pixel_digest'], 'evidence_sha256': file_digest(evidence)})
         document['reviews'][line['id']] = {
             'pixel_digest': document['source']['pixel_digest'], 'raw_key': document['raw_key'],
             'before': line['raw_text'], 'after': '柱が中央から割れていた。', 'bbox': line['bbox'],
@@ -86,6 +90,39 @@ class FidelityReviewTests(unittest.TestCase):
             'evidence_sha256': file_digest(evidence),
         }
         save_json(path, refresh(document))
+
+    def test_screenshot_policy_is_inferred_and_published(self):
+        for partial in (False, True):
+            with self.assertRaisesRegex(ValueError, "published fidelity review missing"):
+                build(self.manifest, self.root / 'draft.epub', allow_partial=partial)
+        path, _, decision = self.prepare()
+        review.stage(self.manifest, path, decision)
+        review.publish(self.manifest, self.output, [path])
+        published = read_json(self.output)
+        self.assertTrue(published['document']['fidelity_review_required'])
+        del published['document']['fidelity_review_required']
+        save_json(self.output, published)
+        batch = read_json(self.batch_paths[0])
+        batch["units"][0]["blocks"][0]["target"] = ["变了。"]
+        save_json(self.batch_paths[0], batch)
+        with self.assertRaisesRegex(ValueError, "published review checkpoint changed"):
+            build(self.output, self.root / 'draft.epub', allow_partial=True)
+        published['document']['fidelity_review_required'] = False
+        save_json(self.output, published)
+        self.assertTrue(any("Set fidelity_review_required" in issue
+                            for issue in read_project(self.output).fidelity_issues))
+        with self.assertRaisesRegex(ValueError, "Set fidelity_review_required"):
+            review.status(self.output, 'chapter')
+
+    def test_publish_rejects_new_editorial_blocker(self):
+        path, _, decision = self.prepare()
+        decision["edits"] = [{"block": "u1:1", "paragraph": 1, "before": "柱子",
+                              "after": "「柱子", "reason": "Synthetic unmatched quote"}]
+        review.stage(self.manifest, path, decision)
+        with self.assertRaisesRegex(ValueError, "blocking editorial findings"):
+            review.publish(self.manifest, self.output, [path])
+        self.assertFalse(self.output.exists())
+        self.assertTrue((path / 'review.json').exists())
 
     def test_epub_requires_published_reviews_for_every_exported_text_batch(self):
         manifest = read_json(self.manifest)
@@ -152,7 +189,12 @@ class FidelityReviewTests(unittest.TestCase):
         result = review.publish(self.manifest, self.output, [path])
         self.assertEqual(result['next_batch'], 'b2')
         self.assertEqual(result['first_anchor']['passage'], 'p00002-l0001')
-        self.assertTrue(read_project(self.output).complete)
+        self.assertFalse(read_project(self.output).complete)
+        second_path, _, second_decision = self.prepare('b2', self.output)
+        review.stage(self.output, second_path, second_decision)
+        done = self.root / 'both-reviewed.json'
+        review.publish(self.output, done, [second_path])
+        self.assertTrue(read_project(done).complete)
         self.assertEqual(self.manifest.read_bytes(), original_manifest)
         self.assertEqual(self.batch_paths[0].read_bytes(), original_batch)
         targets = review.text_blocks(read_json(self.root / receipt['result']))

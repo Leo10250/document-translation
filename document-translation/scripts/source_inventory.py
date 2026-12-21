@@ -5,34 +5,71 @@ Legacy manifests stay explicitly unbound rather than acquiring a false guarantee
 """
 from collections import Counter
 from pathlib import Path
-import re
 
-from source_files import file_digest, indexed_pages, read_json, pixel_box
-from source_text import source_document
+from source_files import file_digest, indexed_pages, read_json, pixel_box, page_image, verify_capture_hash
+from source_text import paragraphs, reference_identity, source_document
 
 
-def identity(reference, root):
-    return (str((root / reference['file']).resolve()),
-            reference.get('passage', reference.get('block')))
+def batch_reference_order(data, rendered_groups, resolve):
+    """Reconstruct ledger order using the accepted blocks and reasoned skips."""
+    groups = data.get('coverage', {}).get('groups', [])
+    if not groups:
+        return [key for group in rendered_groups for key in group]
+    order, consumed, next_alias = [], 0, 1
+    for group in groups:
+        first, last = group['first'], group['last']
+        if not isinstance(last, str) or not last.isascii() or not last.isdecimal():
+            raise ValueError('Invalid coverage alias')
+        stop = int(last)
+        if first != f'{next_alias:03}' or last != f'{stop:03}' or stop < next_alias:
+            raise ValueError('Coverage aliases must be contiguous and ordered')
+        if 'skip' in group:
+            if not isinstance(group['skip'], str) or not group['skip'].strip():
+                raise ValueError('Skip requires explicit source references and reason')
+            keys = [resolve(ref) for ref in group.get('source_refs', [])]
+        else:
+            if consumed == len(rendered_groups):
+                raise ValueError('Coverage groups exceed accepted text blocks')
+            keys = rendered_groups[consumed]
+            consumed += 1
+        if len(keys) != stop - next_alias + 1:
+            raise ValueError('Coverage alias range differs from its source references')
+        next_alias = stop + 1
+        order.extend(keys)
+    if consumed != len(rendered_groups):
+        raise ValueError('Coverage groups omit accepted text blocks')
+    return order
 
 
 def audit(binding, root, batches, figures):
-    issues, expected, expected_text, skipped, rendered = [], [], {}, [], []
+    issues, expected, expected_text, accepted_order = [], [], {}, []
 
     def issue(reason, *, blocking=True, **locator):
         issues.append({'reason': reason, 'blocking': blocking, **locator})
 
     def local(name):
+        if not isinstance(name, str) or not name or Path(name).is_absolute():
+            raise ValueError('Source inventory paths must be project-relative')
         path = (root/name).resolve()
-        if not path.is_relative_to(root) or not isinstance(name, str):
+        if not path.is_relative_to(root):
             raise ValueError('Source inventory paths must stay within the project')
         return path
 
     if binding.get('complete') is not True:
         issue('Source inventory terminal scope is unfinished', blocking=False)
-    pages = indexed_pages(local(binding['index']), read_json(local(binding['index'])))
+    text_only = 'text_files' in binding
+    if text_only:
+        if set(binding) & {'index', 'maps', 'supplements'} or not isinstance(binding['text_files'], list) or not binding['text_files']:
+            raise ValueError('Text-only inventory requires a nonempty text_files list without image binding fields')
+        pages, maps, text_files = [], [], binding['text_files']
+    else:
+        index_path = local(binding['index'])
+        pages = indexed_pages(index_path, read_json(index_path))
+        maps, text_files = binding['maps'], binding.get('supplements', [])
+    if not isinstance(maps, list) or not isinstance(text_files, list):
+        raise ValueError('Source maps and text files must be arrays')
     documents = {}
-    for name in binding['maps']:
+    for name in maps:
         path = local(name)
         doc = source_document(path)
         if doc['page_id'] in documents:
@@ -44,14 +81,18 @@ def audit(binding, root, batches, figures):
     image_hashes = {}
     accepted_art, art_aliases = {}, {}
     for page in pages:
+        if page.capture_blocker:
+            issue('Indexed capture has confirmed clipping', page=page.id, detail=page.capture_blocker)
+        if page.expected_image_sha256 or page.legacy_pixel_prefix or page.id in documents:
+            if page.image not in image_hashes:
+                image_hashes[page.image] = (page_image(page)[1]["image_sha256"]
+                                           if page.legacy_pixel_prefix else file_digest(page.image))
+            verify_capture_hash(page, image_hashes[page.image])
         if page.id not in documents:
             issue('Missing source map for indexed page', blocking=False, page=page.id)
             continue
         path, doc = documents[page.id]
         source = doc['source']
-        image_hashes.setdefault(page.image, None)
-        if image_hashes[page.image] is None:
-            image_hashes[page.image] = file_digest(page.image)
         if (Path(source['image']).resolve() != page.image.resolve()
                 or image_hashes[page.image] != source['image_sha256']
                 or list(pixel_box(tuple(source['image_size']), page.region)) != source['crop_box']):
@@ -73,42 +114,63 @@ def audit(binding, root, batches, figures):
             elif art['status'] != 'rejected':
                 issue('Artwork disposition unresolved', blocking=False, page=page.id, figure=art['id'])
     supplement_keys = []
-    for name in binding.get('supplements', []):
+    seen_text_files = set()
+    for name in text_files:
         path = local(name)
-        blocks = [p.strip() for p in re.split(r'\n[ \t]*\n+', path.read_text(encoding='utf-8-sig').strip()) if p.strip()]
+        if path in seen_text_files:
+            issue('Duplicate source text file', source=str(path))
+            continue
+        seen_text_files.add(path)
+        blocks = paragraphs(path.read_text(encoding='utf-8-sig'))
+        if not blocks:
+            issue('Source text file has no paragraphs', source=str(path))
         for number, text in enumerate(blocks, 1):
             key = (str(path), number)
             supplement_keys.append(key)
             expected_text[key] = text
-    if len(set(expected+supplement_keys)) != len(expected+supplement_keys):
-        issue('Duplicate known source identity in inventory')
+    resolved_paths = {}
     for batch_path, data in batches:
-        actual = []
+        def resolve(ref):
+            return reference_identity(ref, batch_path.parent, resolved_paths)
+
+        rendered_groups = []
         for unit in data['units']:
             for block in unit['blocks']:
+                if 'source' not in block:
+                    continue
                 refs = block.get('source_refs', [])
-                if 'source' in block and not refs:
+                if not refs:
                     issue('Bound source text has no references', batch=str(batch_path), unit=unit['id'])
-                for text, ref in zip(block.get('source', []), refs):
-                    key = identity(ref, batch_path.parent)
-                    actual.append(key)
-                    rendered.append(key)
+                keys = [resolve(ref) for ref in refs]
+                rendered_groups.append(keys)
+                for text, key in zip(block['source'], keys):
                     if expected_text.get(key) != text:
                         issue('Accepted source text differs from inventory', source=key)
-        for group in data.get('coverage', {}).get('groups', []):
-            if 'skip' in group:
-                refs = group.get('source_refs', [])
-                if not refs or not isinstance(group['skip'], str) or not group['skip'].strip():
-                    issue('Skip requires explicit source references and reason', batch=str(batch_path))
-                keys = [identity(ref, batch_path.parent) for ref in refs]
-                actual.extend(keys)
-                skipped.extend(keys)
+        try:
+            actual = batch_reference_order(data, rendered_groups, resolve)
+        except (KeyError, TypeError, ValueError) as exc:
+            issue(f'Invalid coverage groups: {exc}', batch=str(batch_path))
+            continue
         locations = data.get('coverage', {}).get('locations', [])
-        declared = [identity(row['source_ref'], batch_path.parent) for row in locations if 'source_ref' in row]
-        if len(declared) != len(locations) or Counter(declared) != Counter(actual):
-            issue('Coverage declarations disagree with actual rendered/reviewed-skip references', batch=str(batch_path))
-    counts = Counter(rendered+skipped)
-    for key in expected+supplement_keys:
+        declared = [resolve(row['source_ref']) for row in locations if 'source_ref' in row]
+        if len(declared) != len(locations) or declared != actual:
+            issue('Coverage declarations disagree with ordered rendered/reviewed-skip references', batch=str(batch_path))
+        accepted_order.extend(actual)
+    full_page_transcripts = set()
+    for path, doc in documents.values():
+        supplement = doc.get('page_review', {}).get('supplement')
+        if not supplement:
+            continue
+        transcript = (path.parent / supplement).resolve()
+        if transcript not in seen_text_files:
+            issue('Full-page transcript is missing from the source inventory', page=doc['page_id'])
+        if transcript in full_page_transcripts:
+            issue('A full-page transcript must identify one logical page', page=doc['page_id'])
+        full_page_transcripts.add(transcript)
+        if any(i['code'] in ('stale_transcript_review', 'stale_page_review') for i in doc['issues']):
+            issue('Full-page transcript needs visual revalidation', page=doc['page_id'])
+    counts = Counter(accepted_order)
+    for key in expected + supplement_keys:
         if not counts[key]:
             issue('Uncovered known source passage', blocking=False, source=key)
     for key, count in counts.items():
@@ -116,11 +178,12 @@ def audit(binding, root, batches, figures):
             issue('Reference outside bound source inventory', source=key)
         if count > 1:
             issue('Duplicate source passage across accepted work', source=key, count=count)
-    # Skips do not render; manual supplements have their own explicit file order.
+    # Supplements have their own file order unless explicitly anchored to an image.
     for sequence in (expected, supplement_keys):
-        expected_rendered = [key for key in sequence if key in rendered]
-        actual_rendered = [key for key in rendered if key in set(sequence)]
-        if actual_rendered != expected_rendered:
+        expected_present = [key for key in sequence if key in counts]
+        sequence_keys = set(sequence)
+        actual_present = [key for key in accepted_order if key in sequence_keys]
+        if actual_present != expected_present:
             issue('Accepted source references are out of inventory reading order')
     represented = Counter()
     for figure in figures:
@@ -134,6 +197,8 @@ def audit(binding, root, batches, figures):
         if canonical not in accepted_art or file_digest(local(figure['path'])) != file_digest(accepted_art[canonical]):
             issue('Packaged artwork does not match accepted source artwork', figure=figure['id'])
     for key in accepted_art:
-        if represented[key] != 1:
-            issue('Accepted source artwork missing or duplicated', blocking=False, source=key)
+        if represented[key] == 0:
+            issue('Accepted source artwork missing', blocking=False, source=key)
+        elif represented[key] > 1:
+            issue('Accepted source artwork duplicated', source=key)
     return issues

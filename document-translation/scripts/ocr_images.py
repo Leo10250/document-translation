@@ -13,7 +13,8 @@ from tempfile import TemporaryDirectory
 import time
 from uuid import uuid4
 
-from source_files import digest, file_digest, indexed_pages, page_image, pixel_box, positive_int, read_json, save_atomic, save_json
+from source_files import digest, file_digest, indexed_pages, page_image, pixel_box, positive_int, read_json, save_atomic, save_json, verify_capture_hash
+from frame_check import CONTACT, measure_edges, near_edge_lines, report_warnings
 from source_text import parse_source, raw_outputs, refresh, relative_path, save_source
 
 
@@ -90,7 +91,16 @@ def retain_raw(output, page_id, key, stem, record):
             save_atomic(staged / f"{page_id}{ext}", Path(f"{stem}{ext}").read_bytes())
         record = {**record, "cache_key": key, "files": hashes}
         save_json(staged / "provenance.json", record)
-        staged.replace(destination)
+        # Windows can briefly deny a directory rename after its files close.
+        # Retry only this atomic move, never inference or an existing destination.
+        for delay in (0.05, 0.15, 0.4, None):
+            try:
+                staged.replace(destination)
+                break
+            except PermissionError as exc:
+                if delay is None or getattr(exc, "winerror", None) not in (5, 32) or destination.exists():
+                    raise
+                time.sleep(delay)
     return destination, record, page, metadata
 
 
@@ -99,8 +109,8 @@ def import_stem(directory, page, identity, ambiguous_stems=()):
     for stem in dict.fromkeys([directory / page.id, directory / page.image.stem]):
         if not any(Path(f"{stem}{ext}").exists() for ext in (".xml", ".json", ".txt")):
             continue
-        if stem.name != page.id and page.image.stem.casefold() in ambiguous_stems:
-            raise ValueError("Ambiguous original image stem; import by unique logical page ID")
+        if stem.name.casefold() in ambiguous_stems:
+            raise ValueError(f"Ambiguous native OCR stem {stem.name!r}; use unique image stems and logical page IDs")
         xml_page, metadata, hashes = raw_outputs(stem)
         if identity.get("exif_orientation", 1) != 1:
             raise ValueError("Imported image orientation is ambiguous; run OCR on indexed EXIF-oriented inputs")
@@ -119,33 +129,62 @@ def import_stem(directory, page, identity, ambiguous_stems=()):
     raise ValueError(f"No complete imported OCR found for {page.id}")
 
 
-def extract_figures(document, output, previous=None):
+def extract_figures(document, output, previous=None, *, reviewed_id=None):
     from PIL import Image, ImageOps
+    from hashlib import sha256
 
     accepted = {figure["id"]: figure for figure in (previous or {}).get("figures", [])}
     with Image.open(document["source"]["image"]) as image:
         original = ImageOps.exif_transpose(image).convert("RGB")
     for figure in document["figures"]:
-        if figure.get("status") == "review_required":
+        if reviewed_id is not None and figure["id"] != reviewed_id:
             continue
-        for key in ("accepted_bbox", "status", "review_note"):
-            if key in accepted.get(figure["id"], {}):
-                figure[key] = accepted[figure["id"]][key]
+        prior = accepted.get(figure["id"])
+        if prior:
+            for key in ("accepted_bbox", "status", "review_note", "review_pixels", "image", "image_sha256"):
+                if key in prior:
+                    figure[key] = prior[key]
         bounds = figure.get("accepted_bbox", figure["bbox"])
         region = tuple(int(round(value)) for value in bounds)
         if not (0 <= region[0] < region[2] <= original.width and 0 <= region[1] < region[3] <= original.height):
+            if prior and prior.get("status") in ("accepted", "rejected", "review_required"):
+                figure["status"] = "review_required"
+                continue
             raise ValueError("Illustration crop is outside original image")
-        file = output / "illustrations" / f"{figure['id']}-{digest(bounds)[:10]}.png"
+        pixels = original.crop(region)
+        binding = digest({"bounds": region, "size": original.size, "rgb": sha256(pixels.tobytes()).hexdigest()})
+        if figure["id"] == reviewed_id:
+            figure["review_pixels"] = binding
+        elif figure["status"] in ("accepted", "rejected"):
+            unchanged = figure.get("review_pixels") == binding
+            if "review_pixels" not in figure and previous is not None:
+                unchanged = previous["source"]["image_sha256"] == document["source"]["image_sha256"]
+            asset = output / "source" / figure["image"] if figure.get("image") else None
+            if (not unchanged or (figure["status"] == "accepted"
+                    and (not asset or not asset.is_file() or file_digest(asset) != figure.get("image_sha256")))):
+                figure["status"] = "review_required"
+                continue
+            # The published path and bytes are immutable on normalization.
+            continue
+        elif figure["status"] == "review_required":
+            continue
         buffer = BytesIO()
-        original.crop(region).save(buffer, format="PNG")
-        if not file.exists() or file.read_bytes() != buffer.getvalue():
-            save_atomic(file, buffer.getvalue())
+        pixels.save(buffer, format="PNG")
+        data = buffer.getvalue()
+        asset_hash = sha256(data).hexdigest()
+        prefix = "reviewed-" if reviewed_id else ""
+        file = output / "illustrations" / f"{prefix}{figure['id']}-{asset_hash[:20]}.png"
+        if file.exists() and file.read_bytes() != data and figure["id"] == reviewed_id:
+            # Explicit review can publish a replacement without touching damaged evidence.
+            file = file.with_name(f"{file.stem}-{uuid4().hex[:8]}.png")
+        if not file.exists() or file.read_bytes() != data:
+            save_atomic(file, data)
         with Image.open(file) as decoded:
             decoded.load()
-            if decoded.size != (region[2] - region[0], region[3] - region[1]):
+            if decoded.size != pixels.size:
                 raise ValueError("Extracted illustration geometry differs")
         figure["image"] = relative_path(file, output / "source")
-        figure['image_sha256'] = file_digest(file)
+        figure["image_sha256"] = asset_hash
 
 
 def batch(index_path, output, python=sys.executable, *, batch_size=16, timeout=600,
@@ -178,6 +217,7 @@ def batch(index_path, output, python=sys.executable, *, batch_size=16, timeout=6
                            "pages": ordered, "coverage": {
                                "indexed": len(pages), "processed": sum(row.get("ocr_processed", False) for row in ordered),
                                "failed": sum(row["status"] == "failed" for row in ordered)}})
+        return ordered
 
     def finish(task, raw, status):
         page, identity, key = task["page"], task["identity"], task["key"]
@@ -188,15 +228,20 @@ def batch(index_path, output, python=sys.executable, *, batch_size=16, timeout=6
                            provenance=record["provenance"], kind=page.kind)
         doc["raw"] = relative_path(directory / page.id, source_path.parent)
         doc["reviews"] = previous.get("reviews", {})
+        if "retired_reviews" in previous:
+            doc["retired_reviews"] = previous["retired_reviews"]
         doc["block_reviews"] = previous.get("block_reviews", {})
         if 'order_review' in previous:
             doc['order_review'] = previous['order_review']
+        current_ids = {f["id"] for f in doc["figures"]}
         for figure in previous.get("figures", []):
-            if figure.get("manual"):
-                if figure.get("pixel_digest") != identity["pixel_digest"]:
-                    figure = {**figure, "status": "review_required"}
-                if figure["id"] not in {f["id"] for f in doc["figures"]}:
-                    doc["figures"].append(figure)
+            if figure["id"] in current_ids or not (figure.get("manual") or figure["status"] in ("accepted", "review_required", "rejected")):
+                continue
+            matches = [f for f in doc["figures"] if f["bbox"] == figure["bbox"] and f["status"] == "candidate"]
+            if matches and not figure.get("manual"):
+                matches[0]["id"] = figure["id"]
+            else:
+                doc["figures"].append({**figure})
         if "page_review" in previous:
             doc["page_review"] = previous["page_review"]
         doc = refresh(doc)
@@ -207,11 +252,18 @@ def batch(index_path, output, python=sys.executable, *, batch_size=16, timeout=6
                          "cache_key": key, "coverage": doc["coverage"], "visually_verified": False,
                          "issues": doc["issues"], "review_lines": [line["id"] for line in doc["lines"] if line["status"] == "review"],
                          "illustrations": len(doc["figures"]), "stale_reviews": doc["stale_reviews"]}
+        near = near_edge_lines(doc["lines"], identity["image_size"][0])
+        if len(near) >= 2:
+            rows[page.id]["physical_edge_lines"] = near
 
     pending = []
     stem_images = {}
+    frame_pages = {}
+    seen_frames = set()
     for page in pages:
-        stem_images.setdefault(page.image.stem.casefold(), set()).add(page.image)
+        frame_pages.setdefault(page.image, []).append(page.id)
+        for stem in {page.image.stem.casefold(), page.id.casefold()}:
+            stem_images.setdefault(stem, set()).add(page.image)
     ambiguous_stems = {stem for stem, images in stem_images.items() if len(images) > 1}
     for page in pages:
         if only and page.id not in only:
@@ -219,14 +271,24 @@ def batch(index_path, output, python=sys.executable, *, batch_size=16, timeout=6
             if prior.get("source"):
                 try:
                     source = read_json(output / prior["source"])["source"]
-                    if (file_digest(page.image) != source["image_sha256"]
+                    if (page.capture_blocker
+                            or verify_capture_hash(page, file_digest(page.image)) != source["image_sha256"]
                             or list(pixel_box(tuple(source["image_size"]), page.region)) != source["crop_box"]):
                         rows[page.id] = {**prior, "status": "stale", "ocr_processed": False, "detail": "Source inventory/image changed; refresh this page"}
                 except (OSError, ValueError, KeyError):
                     rows[page.id] = {**prior, "status": "stale", "ocr_processed": False, "detail": "Prior source evidence unavailable"}
             continue
         try:
-            image, identity = page_image(page)
+            def inspect_frame(frame, sha):
+                key = (page.image, sha)
+                if key in seen_frames:
+                    return
+                seen_frames.add(key)
+                edges = measure_edges(frame)
+                report_warnings([{"image": page.image, "pages": frame_pages[page.image],
+                                  "suspect": [side for side in ("left", "right") if edges[side] >= CONTACT]}])
+
+            image, identity = page_image(page, inspect_frame=inspect_frame)
             imported = import_stem(import_dir, page, identity, ambiguous_stems) if import_dir else None
             key = digest({"pixels": identity["pixel_digest"], "configuration": configuration if not imported else {"import_files": imported[2]},
                           "input_box": imported[1] if imported else identity["crop_box"]})
@@ -278,7 +340,7 @@ def batch(index_path, output, python=sys.executable, *, batch_size=16, timeout=6
                 except (OSError, ValueError, KeyError, TypeError) as exc:
                     rows[page.id] = {"id": page.id, "status": "failed", "detail": f"{exc}; {execution.get('detail', '')}"}
                 checkpoint()
-    return [rows.get(page.id, {"id": page.id, "status": "pending"}) for page in pages]
+    return checkpoint()
 
 
 def main():

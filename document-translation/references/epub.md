@@ -32,6 +32,6 @@ Use the existing optional `epub_preview.py` helper before considering GUI automa
 python -B <skill-dir>/scripts/epub_preview.py <book.epub> <empty-preview-directory> --pages 1,2,5 --dpi 96
 ```
 
-Pass `--reader <path-to-sumatrapdf-tool.exe>` when automatic discovery misses an installed tool. The helper saves reader metadata, navigation, decoded PNG renders, input/reader hashes and a report. Missing/unsupported CLI tools leave normal export usable; report that native preview was unavailable.
+Pass `--reader <path-to-sumatrapdf-tool.exe>` when automatic discovery misses an installed tool. The optional renderer needs Pillow to verify and decode the PNGs. The helper saves reader metadata, navigation, decoded PNG renders, input/reader hashes and a report. Missing/unsupported CLI tools leave normal export usable; report that native preview was unavailable.
 
 Inspect the returned images and record that inspection separately; rendering alone leaves visual inspection pending. CLI TOC output confirms navigation metadata, while the EPUB verifier checks packaged link targets; neither proves interactive link activation. DPI changes raster resolution, not font size or viewport reflow. Record unsupported interactive contents/font-size checks as unperformed. Reserve the GUI for an explicit user request or a specific unresolved issue requiring a capability absent from the CLI; routine EPUB preview does not require requesting or launching the app.

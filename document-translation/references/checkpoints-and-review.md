@@ -54,7 +54,7 @@ For precise evidence lookup, use `inspect_source.py show <ledger.json> --block 0
 
 ## Portable manifest, version 1
 
-Use UTF-8 JSON for these optional helpers. Save paths relative to the manifest directory using forward slashes. Listed batch files have passed source and coverage checks. For screenshot-backed projects they are draft checkpoints until [fidelity review](fidelity-review.md) is published. Set `document.fidelity_review_required` to `true` for these projects. Keep each published receipt and its prepared `source.json` together in the project.
+Use UTF-8 JSON for these optional helpers. Save paths relative to the manifest directory using forward slashes. Listed batch files have passed source and coverage checks. For screenshot-backed projects they are draft checkpoints until [fidelity review](fidelity-review.md) is published. The example below is a one-batch screenshot draft. Create the capture index and source map with the ingestion guide, then use the numbered commands above to create the batch. Set `document.fidelity_review_required` to `true` for these projects. Keep each published receipt and its prepared `source.json` together in the project.
 
 ```json
 {
@@ -69,15 +69,16 @@ Use UTF-8 JSON for these optional helpers. Save paths relative to the manifest d
     "page_progression": "default",
     "toc_label": "目录",
     "partial_label": "部分译文",
-    "inventory_complete": true
+    "inventory_complete": true,
+    "fidelity_review_required": true
+  },
+  "source_inventory": {
+    "index": "capture-index.json",
+    "maps": ["ocr/source/p00001.json"],
+    "complete": true
   },
   "units": [
-    {"id": "u01", "kind": "text", "locator": "p. 1 through the section break"},
-    {"id": "u02", "kind": "illustration", "locator": "unnumbered plate after p. 1"},
-    {"id": "u03", "kind": "blank", "locator": "blank verso following the plate"}
-  ],
-  "figures": [
-    {"id": "river", "unit": "u02", "path": "images/river.png", "alt": "两山之间的河流"}
+    {"id": "u01", "kind": "text", "locator": "p. 1 through the section break"}
   ],
   "batches": [
     {"id": "batch-01", "section": "chapter-1", "title": "河流", "path": "reviewed/01.json"}
@@ -85,22 +86,7 @@ Use UTF-8 JSON for these optional helpers. Save paths relative to the manifest d
 }
 ```
 
-The file `reviewed/01.json` would contain:
-
-```json
-{
-  "units": [
-    {
-      "id": "u01",
-      "blocks": [
-        {"source": ["一晩で川の水位が上がった。"], "target": ["一夜之间，河水涨了起来。"]}
-      ]
-    },
-    {"id": "u02", "blocks": [{"figure": "river"}]},
-    {"id": "u03", "blocks": []}
-  ]
-}
-```
+Select `--unit u01` when preparing the ledger. Keep the generated `source_refs` and `coverage` in `reviewed/01.json`. Publish the review to a distinct manifest before building. A preview from this manifest uses the same fidelity requirements.
 
 - Use identifiers composed of ASCII letters, digits, hyphens, or underscores. IDs are case-insensitively unique within an inventory. Use a stable document ID unique to the edition. Include an optional `author`. Set language tags, direction, and localized export labels for the target. Direction defaults to `ltr` and page progression to `default`.
 - Set `inventory_complete` after checking the entire expected source scope through its terminal anchor, including blanks, figures, and any in-scope front or back matter. List expected units even when a capture or translation is pending. Add newly discovered units in the right position before accepting more reviewed batches. Store layout and exact anchor details in the locator or in referenced project notes. Machine checks operate on the declared inventory, so verify the source evidence before marking it complete.
@@ -125,9 +111,44 @@ List every logical page map in the bound index, including reviewed blanks/art, a
 
 The audit derives coverage from actual accepted block references and explicit reasoned skip references, then reconciles `coverage.locations`. Missing known passages/pages, unfinished source scope, and missing accepted art prevent a full-completeness claim. Duplicates, wrong reading order, forged declarations, changed source text, mismatched pixels, or changed artwork bytes block even partial export. Legitimate merges, target paragraph splits, reviewed exclusions and manual supplements remain supported. Manually verify supplement placement and source headings/scene breaks; accounting cannot prove detection completeness or translation quality.
 
-Newly extracted artwork retains an `image_sha256` binding, so changing a shared accepted-art file is detected even when the manifest points to that same file. Older maps without this field compare against the current accepted asset only; rebuild original-pixel extraction deliberately when upgrading an older project to gain the saved-byte check.
+An accepted artwork decision binds the reviewed rectangle and the extracted PNG. A change to the rectangle requires renewed visual review, and normalization preserves the previously approved asset. If an older record has insufficient evidence to verify the saved asset on reprocessing, review it again in a working copy.
 
 `validate.py` derives authoritative progress, source revision issues, and `source_scope` from current artifacts. Ignore stale auxiliary stage labels instead of maintaining a second state machine. `source_scope: legacy-unbound` preserves older manifests' declared-unit behavior and explicitly lacks the source-wide guarantee. Upgrade legacy projects deliberately in a separate manifest after reviewing their inventories; never rewrite accepted source digests merely to pass validation.
+
+## Source-wide inventory for UTF-8 text
+
+This two-file example describes a text-only preview through chapter one. Create each batch using the numbered commands above and keep an editorial profile. Record the complete requested source scope in reading order.
+
+```json
+{
+  "schema_version": 1,
+  "editorial_profile": "editorial.json",
+  "document": {
+    "id": "river-text",
+    "title": "河流笔记",
+    "source_language": "ja",
+    "target_language": "zh-Hans",
+    "toc_label": "目录",
+    "partial_label": "部分译文",
+    "inventory_complete": true
+  },
+  "source_inventory": {
+    "text_files": ["source/ch01.txt", "source/ch02.txt"],
+    "complete": true
+  },
+  "units": [
+    {"id": "u01", "kind": "text", "locator": "chapter 1"},
+    {"id": "u02", "kind": "text", "locator": "chapter 2"}
+  ],
+  "batches": [
+    {"id": "batch-01", "section": "chapter-1", "title": "河流", "path": "reviewed/01.json"}
+  ]
+}
+```
+
+Pass `--allow-partial` when building the preview. Prepare `source/ch02.txt` with `--unit u02`, then add its batch to a new manifest snapshot before full export.
+
+Prepare each batch from the in-scope files. A bound inventory counts every paragraph, including newly appended text. When all declared units are reviewed, look in `source_scope_issues` for uncovered paragraphs even if `next_unit` is empty. Use `--require-complete` to enforce full coverage. A valid prefix can export as a preview. If the requested excerpt ends mid-file, retain a separate copy containing just the requested source span and record its original locator. An older manifest without the binding still reports declared-unit coverage.
 
 ## Review language and layout
 

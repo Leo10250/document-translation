@@ -102,10 +102,17 @@ class DocumentCounter:
         document = window.FindFirst(self.descendants, self.document)
         if not document:
             return None
-        if self.address_property and self.document_id is None:
-            self.document_id = document_id(document.GetCurrentPropertyValue(self.address_property))
         nodes = document.FindAllBuildCache(self.descendants, self.text, self.cache)
-        return parse_counter(nodes.GetElement(i).CachedName for i in range(nodes.Length))
+        position = parse_counter(nodes.GetElement(i).CachedName for i in range(nodes.Length))
+        if position is not None and self.address_property:
+            try:
+                current_id = document_id(document.GetCurrentPropertyValue(self.address_property))
+            except RuntimeError:
+                return None  # A transiently unavailable address provides no identity.
+            if self.document_id is not None and current_id != self.document_id:
+                raise RuntimeError("Brave reader document changed during automatic capture")
+            self.document_id = current_id
+        return position
 
 
 class KeyboardInput(ctypes.Structure):

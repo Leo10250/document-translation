@@ -12,7 +12,7 @@ import sys
 from PIL import Image, ImageOps
 
 from source_files import digest, file_digest, indexed_pages, positive_int, read_json, save_atomic, save_json
-from source_text import contains, order_identity, reference_issue, refresh, relative_path, save_source, source_document
+from source_text import check_evidence, contains, paragraphs, order_identity, reference_issue, refresh, relative_path, save_source, source_document
 
 
 def checked_source(path):
@@ -89,37 +89,28 @@ def evidence(path, *, ids=None, text=None, output=None, context=0, full_page=Fal
     return record
 
 
-def check_evidence(document, image, line_id=None, bounds=None):
-    record = read_json(image.with_suffix(".json"))
-    if (record["source_sha256"] != document["source"]["image_sha256"]
-            or record["pixel_digest"] != document["source"]["pixel_digest"]
-            or record["evidence_sha256"] != file_digest(image)):
-        raise ValueError("Evidence does not match this source capture")
-    if line_id and line_id not in record["lines"]:
-        raise ValueError("Evidence does not contain the requested source line")
-    if bounds and not contains(record["bbox"], bounds):
-        raise ValueError("Evidence does not contain the requested region")
-    return record
-
-
 def review_line(path, line_id, *, after=None, decision="included", reason, image, expected_text=None):
     return review_lines(path, [{'id': line_id, 'after': after, 'decision': decision, 'reason': reason,
                                'expected_text': expected_text}], image=image)
 
 
-def review_lines(path, decisions, *, image):
+def review_lines(path, decisions, *, image, expected_revision=None):
     """One atomic save for a bounded, homogeneous set of individually viewed lines."""
     if not isinstance(decisions, list) or not 1 <= len(decisions) <= 32:
         raise ValueError('Supply 1–32 explicit line decisions')
     ids = [d['id'] for d in decisions]
     if len(set(ids)) != len(ids) or len({d.get('decision', 'included') for d in decisions}) != 1:
         raise ValueError('Use unique IDs and homogeneous dispositions; review mixed cases separately')
+    if expected_revision is not None and file_digest(path) != expected_revision:
+        raise ValueError("Source map changed after selection")
     document = checked_source(path)
     for decision in decisions:
         store_line_review(document, decision['id'], after=decision.get('after'),
                           decision=decision.get('decision', 'included'), reason=decision['reason'], image=image,
                           root=path.parent, expected_text=decision.get('expected_text'))
     updated = refresh(document)
+    if expected_revision is not None and file_digest(path) != expected_revision:
+        raise ValueError("Source map changed during review")
     save_source(path, updated)
     return updated
 
@@ -149,16 +140,40 @@ def store_line_review(document, line_id, *, after, decision, reason, image, root
     }
 
 
-def review_page(path, *, kind, reason, image):
+def retire_review(path, line_id, *, reason, image):
     document = checked_source(path)
-    if kind not in ("blank", "illustration") or not reason.strip():
-        raise ValueError("Use an explicit blank/illustration classification and review reason")
+    if any(line["id"] == line_id for line in document["lines"]):
+        raise ValueError("The line is still present; review its current occurrence")
+    record = check_evidence(document, image, bounds=document["source"]["crop_box"])
+    if not reason.strip() or line_id not in document["reviews"]:
+        raise ValueError("Select a missing line with a stored review and explain the retirement")
+    review = document["reviews"].pop(line_id)
+    document.setdefault("retired_reviews", []).append({
+        "id": line_id, "decision": review, "reason": reason,
+        "raw_key": document["raw_key"], "image_sha256": document["source"]["image_sha256"],
+        "evidence": relative_path(image, path.parent), "evidence_sha256": record["evidence_sha256"],
+    })
+    save_source(path, refresh(document))
+    return {"page": document["page_id"], "retired": line_id}
+
+
+def review_page(path, *, kind, reason, image, supplement=None):
+    document = checked_source(path)
+    if kind not in ("blank", "illustration", "text") or not reason.strip():
+        raise ValueError("Use an explicit page classification and review reason")
+    if (kind == "text") != (supplement is not None):
+        raise ValueError("A text classification requires a full-page UTF-8 supplement")
+    if supplement is not None and not paragraphs(supplement.read_text(encoding="utf-8-sig")):
+        raise ValueError("The full-page transcript is empty")
     if document["passages"]:
-        raise ValueError("Resolve recognized lines before accepting an empty non-text page")
+        raise ValueError("Resolve recognized lines before accepting an empty or manually transcribed page")
     evidence_record = check_evidence(document, image, bounds=document["source"]["crop_box"])
     document["page_review"] = {"kind": kind, "reason": reason, "evidence": relative_path(image, path.parent),
                                "evidence_sha256": evidence_record["evidence_sha256"],
                                "pixel_digest": document["source"]["pixel_digest"], "raw_key": document["raw_key"]}
+    if supplement is not None:
+        document["page_review"].update(supplement=relative_path(supplement, path.parent),
+                                       supplement_sha256=file_digest(supplement))
     updated = refresh(document)
     save_source(path, updated)
     return {"page": document["page_id"], "kind": updated["kind"], "issues": updated["issues"]}
@@ -203,7 +218,7 @@ def review_figure(path, figure_id, *, bounds=None, reason, image, reject=False):
     figure.update(accepted_bbox=bounds, status="rejected" if reject else "accepted", review_note=reason)
     if figure.get("manual"):
         figure["pixel_digest"] = document["source"]["pixel_digest"]
-    extract_figures(document, path.parent.parent, document)
+    extract_figures(document, path.parent.parent, reviewed_id=figure["id"])
     save_source(path, document)
     return figure
 
@@ -291,6 +306,10 @@ def main():
     screening.add_argument("sources", type=Path, nargs="+")
     screening.add_argument("--cache", type=Path, required=True, help="Project-owned screening cache directory")
     screening.add_argument("--check", action="store_true", help="Check cached results and reviews without OCR")
+    screening.add_argument("--policy", choices=("legacy", "conservative"), default="legacy")
+    screening.add_argument("--tasks", action="store_true", help="Include a grouped review plan")
+    screening.add_argument("--candidates", type=Path, help="Include verified short-column suggestions in tasks")
+    screening.add_argument("--frames", type=Path, help="Link physical edge warnings from capture preflight")
     contacts = commands.add_parser("contact-sheets", help="Overview for missed artwork; not transcription evidence")
     contacts.add_argument("source", type=Path, help="Capture index")
     contacts.add_argument("output", type=Path)
@@ -317,7 +336,13 @@ def main():
     block.add_argument("--evidence", type=Path, required=True)
     page = commands.add_parser("page", help="Accept a visually verified empty blank/artwork page")
     page.add_argument("source", type=Path)
-    page.add_argument("--kind", choices=("blank", "illustration"), required=True)
+    page.add_argument("--kind", choices=("blank", "illustration", "text"), required=True)
+    page.add_argument("--supplement", type=Path)
+    retire = commands.add_parser("retire-review", help="Archive the review of an OCR line that disappeared")
+    retire.add_argument("source", type=Path)
+    retire.add_argument("id")
+    retire.add_argument("--evidence", type=Path, required=True)
+    retire.add_argument("--reason", required=True)
     page.add_argument("--reason", required=True)
     page.add_argument("--evidence", type=Path, required=True)
     order = commands.add_parser('order', help='Persist an original-image-verified full reading sequence')
@@ -330,12 +355,41 @@ def main():
     group.add_argument('decisions', type=Path,
                        help='JSON object with a decisions array: id, reason, optional after/decision/expected_text')
     group.add_argument('--evidence', type=Path, required=True)
+    task_lines = commands.add_parser("review-task-lines", help="Apply explicit decisions using full-page evidence")
+    task_lines.add_argument("source", type=Path)
+    task_lines.add_argument("decisions", type=Path, help="JSON with revision and decisions")
+    task_lines.add_argument("--evidence", type=Path, required=True)
+    titles = commands.add_parser("titles", help="Preview exact running-title matches")
+    titles.add_argument("sources", type=Path, nargs="+")
+    titles.add_argument("--exemplar", type=Path, required=True)
+    titles.add_argument("--id", required=True)
+    titles.add_argument("--title-width", type=positive_int, help="Title pixels excluding an optional leading folio")
+    titles.add_argument("--output", type=Path, required=True)
+    apply_titles = commands.add_parser("exclude-titles", help="Apply explicitly viewed title exclusions")
+    apply_titles.add_argument("manifest", type=Path)
+    apply_titles.add_argument("selection", type=Path, help="JSON with selected member IDs and reason")
     args = parser.parse_args()
     try:
+        if args.command in ("titles", "exclude-titles"):
+            from running_titles import apply, preview
+
+            if args.command == "titles":
+                result = preview(args.sources, args.exemplar, args.id, args.output, title_width=args.title_width)
+            else:
+                selection = read_json(args.selection)
+                result = apply(read_json(args.manifest), selection["members"], selection["reason"])
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return int(bool(result.get("pending")))
         if args.command == "screen":
             from source_screen import screen
 
-            result = screen(args.sources, args.cache, cached_only=args.check)
+            result = screen(args.sources, args.cache, cached_only=args.check, policy=args.policy)
+            if args.tasks:
+                from review_tasks import project
+
+                result["grouped"] = project(result, candidates=args.candidates,
+                                            frames=json.loads(args.frames.read_text(encoding="utf-8-sig"))
+                                            if args.frames else ())
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return int(args.check and not result["summary"]["ready"])
         source = args.source.resolve()
@@ -367,13 +421,24 @@ def main():
         elif args.command == "exclude-block":
             result = exclude_block(source, args.id, reason=args.reason, image=args.evidence.resolve())
         elif args.command == "page":
-            result = review_page(source, kind=args.kind, reason=args.reason, image=args.evidence.resolve())
+            result = review_page(source, kind=args.kind, reason=args.reason, image=args.evidence.resolve(),
+                                 supplement=args.supplement)
+        elif args.command == "retire-review":
+            result = retire_review(source, args.id, reason=args.reason, image=args.evidence.resolve())
         elif args.command == 'order':
             doc = review_order(source, args.ids, reason=args.reason, image=args.evidence.resolve())
             result = {'page': doc['page_id'], 'order': [p['id'] for p in doc['passages']]}
         elif args.command == 'review-lines':
             doc = review_lines(source, read_json(args.decisions)['decisions'], image=args.evidence.resolve())
             result = {'page': doc['page_id'], 'coverage': doc['coverage']}
+        elif args.command == "review-task-lines":
+            from review_tasks import apply_lines
+
+            selection = read_json(args.decisions)
+            result = apply_lines(source, selection["decisions"], image=args.evidence.resolve(),
+                                 revision=selection["revision"])
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return int(bool(result["pending"]))
         elif args.command == "contact-sheets":
             result = contact_sheets(source, args.output, columns=args.columns)
         else:

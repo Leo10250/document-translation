@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import math
 from io import BytesIO
 import os
@@ -16,7 +17,9 @@ import time
 
 from PIL import Image, ImageOps, ImageStat
 
+from source_text import area, intersection, relative_path
 from source_files import box, crop, digest, file_digest, identifier, indexed_pages, pixel_box, positive_int, read_json, save_atomic, save_json
+from frame_check import CONTACT, frame_report, measure_edges, report_warnings
 
 
 def tesseract_path(configured):
@@ -139,6 +142,10 @@ def read_profile(path, *, require_labels=True, auto_book=False):
         profile.pop("window_title", None)
     elif not isinstance(profile.get("window_title"), str) or not profile["window_title"].strip():
         raise ValueError("Set window_title to a recognizable fragment of the selected reader's title")
+    if "window_size" in profile:
+        size = profile["window_size"]
+        if not isinstance(size, list) or len(size) != 2 or any(type(n) is not int or n <= 0 for n in size):
+            raise ValueError("window_size must contain two positive pixel dimensions")
     box(profile.get("region"))
     pages = profile.get("pages")
     if not isinstance(pages, list) or len(pages) not in (1, 2):
@@ -322,6 +329,13 @@ def write_png(path, frame):
     buffer = BytesIO()
     frame.save(buffer, format="PNG", compress_level=2)
     save_atomic(path, buffer.getvalue(), check=verify)
+    warn_frame(path, frame)
+
+
+def warn_frame(path, frame):
+    edges = measure_edges(frame)
+    report_warnings([{"image": path, "suspect": [side for side in ("left", "right")
+                                                 if edges[side] >= CONTACT]}])
 
 
 def capture(reader, profile, index_path, first, last, read_label, *, timeout, observe=False, advance_from_last=False, setup_evidence=None):
@@ -351,6 +365,7 @@ def capture(reader, profile, index_path, first, last, read_label, *, timeout, ob
                     last_source = source_signature(saved_image.convert("RGB"), profile)
                 if hashes == {None}:
                     pixels = fingerprint(saved_image.convert("RGB"))
+                warn_frame(image, saved_image)
             if hashes != {None}:
                 if hashes != {file_digest(image)}:
                     raise ValueError('Previously accepted capture bytes changed or hash records disagree')
@@ -443,7 +458,7 @@ def book_index_path(root, book):
     return path
 
 
-def counter_index(path, profile, book=None):
+def counter_index(path, profile, book=None, *, ambiguous=None):
     """Check the ordered screenshot log and every file before a resume can turn."""
     binding = {"schema_version": 1, "type": "reader-position-screenshots", "profile_digest": digest(profile)}
     if book is not None:
@@ -457,7 +472,7 @@ def counter_index(path, profile, book=None):
     total = index.get("reader_total")
     if type(total) is not int or not isinstance(rows, list) or not rows:
         raise ValueError("Invalid reader counter index")
-    last = 0
+    last, signature = 0, None
     for row in rows:
         if not isinstance(row, dict) or row.get("after_reader_position") != last:
             raise ValueError("Reader position history is out of order")
@@ -467,17 +482,46 @@ def counter_index(path, profile, book=None):
         if row.get("image") != file or file_digest(path.parent / file) != row.get("image_sha256"):
             raise ValueError(f"Previously saved screenshot changed at reader position {current}")
         with Image.open(path.parent / file) as image:
-            signature = source_signature(image.convert("RGB"), profile)
+            frame = image.convert("RGB")
+        previous, signature = signature, source_signature(frame, profile)
         if list(signature[0]) != index.get("frame_size") or digest(signature) != row.get("source_sha256"):
             raise ValueError(f"Saved source or geometry changed at reader position {current}")
+        if ambiguous is not None:
+            _, needs_review = spread_changes(profile, previous, signature, frame, current - last)
+            if needs_review:
+                ambiguous.add(current)
+        else:
+            warn_frame(path.parent / file, frame)
         last = current
     if index.get("complete") is not (last == total):
         raise ValueError("Reader completion status disagrees with the last saved position")
     return index, signature
 
 
+def check_window_size(reader, profile):
+    if "window_size" in profile:
+        left, top, right, bottom = reader.geometry
+        if profile["window_size"] != [right - left, bottom - top]:
+            raise RuntimeError("Reader window size differs from the calibrated layout. Use a matching profile.")
+
+
+def spread_changes(profile, previous, current, frame, advance):
+    slots = []
+    offset = 0
+    for slot, page in enumerate(profile["pages"]):
+        if previous is None or previous[1][offset] != current[1][offset]:
+            slots.append(slot)
+        offset += 1 + ("label" in page)
+    ambiguous = advance == 2 and any(
+        slot not in slots and not blank_page(crop(frame, page["crop"]))
+        for slot, page in enumerate(profile["pages"])
+    )
+    return slots, ambiguous
+
+
 def capture_counter(reader, profile, index_path, *, timeout, setup_evidence=None, expected_total=None, book=None):
     """Capture one full PNG per view, including covers, foldouts and unnumbered pages."""
+    check_window_size(reader, profile)
     path = index_path.resolve()
     index, last_source = counter_index(path, profile, book)
     rows = index["rows"]
@@ -515,9 +559,15 @@ def capture_counter(reader, profile, index_path, *, timeout, setup_evidence=None
         else:
             file = f"screenshots/reader-{current:03}.png"
             output = path.parent / file
+            if wait_for_position(reader, deadline) != (current, total):
+                raise RuntimeError("Reader moved before save. Resume from the current view.")
+            slots, ambiguous = spread_changes(profile, last_source, signature, frame, current - last)
             write_png(output, frame)
             rows.append({"after_reader_position": last, "reader_position": current, "image": file,
-                         "image_sha256": file_digest(output), "source_sha256": digest(signature)})
+                         "image_sha256": file_digest(output), "source_sha256": digest(signature),
+                         "changed_slots": slots, "spread_review_required": ambiguous})
+            if ambiguous:
+                print(f"Review repeated nonblank spread content at reader position {current}.", flush=True)
             index["reader_total"] = total
             index["complete"] = current == total
             save_json(path, index)
@@ -532,10 +582,8 @@ def capture_counter(reader, profile, index_path, *, timeout, setup_evidence=None
 
 
 def capture_active_book(reader, profile, root, *, timeout, setup_evidence=None, expected_total=None):
-    """Identify Brave's active book once, then use the standard counter loop."""
-    left, top, right, bottom = reader.geometry
-    if "window_size" in profile and profile["window_size"] != [right - left, bottom - top]:
-        raise RuntimeError("Brave window size differs from the calibrated layout. Maximize Brave or use a matching profile.")
+    """Select the active book and use the standard counter loop."""
+    check_window_size(reader, profile)
     _, total = wait_for_position(reader, time.monotonic() + timeout)
     if expected_total is not None and total != expected_total:
         raise ValueError(f"Expected {expected_total} reader positions, saw {total}")
@@ -547,6 +595,72 @@ def capture_active_book(reader, profile, root, *, timeout, setup_evidence=None, 
     print(f"Book folder: {path.parent}", flush=True)
     return capture_counter(reader, profile, path, timeout=timeout, setup_evidence=setup_evidence,
                            expected_total=total, book=book)
+
+
+def check_logical_crops(pages, profile, frame_size):
+    """Only hand off distinct pixels inside the regions checked during capture."""
+    if not isinstance(pages, list) or not 1 <= len(pages) <= 2:
+        raise ValueError("Explicitly identify one or two logical pages per saved view")
+    protected = [slot["crop"] for slot in profile["pages"]]
+    regions = []
+    for page in pages:
+        if not isinstance(page, dict):
+            raise ValueError("Each logical page must be an object")
+        region = box(page.get("crop"))
+        if not area(pixel_box(frame_size, region)):
+            raise ValueError("Logical crop is too small for the saved frame")
+        covered = sum(intersection(region, slot) for slot in protected)
+        if len(protected) == 2:
+            a, b = protected
+            overlap = [max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])]
+            covered -= intersection(region, overlap)
+        if covered < area(region) - 1e-12:
+            raise ValueError("Reviewed page lies outside the protected source region")
+        if any(intersection(region, previous) > 1e-12 for previous in regions):
+            raise ValueError("Logical pages overlap; retain a complete composition as one page")
+        regions.append(region)
+
+
+def counter_pages(log_path, profile_path, decisions_path, output):
+    """Bind visually reviewed logical crops to the original verified screenshot rows."""
+    log_path, output = log_path.resolve(), output.resolve()
+    if output.exists():
+        raise ValueError("Choose a new logical page index path")
+    original = read_json(log_path)
+    book = original.get("book")
+    profile = read_profile(profile_path, require_labels=False, auto_book=book is not None)
+    ambiguous = set()
+    log, _ = counter_index(log_path, profile, book, ambiguous=ambiguous)
+    if not log["rows"]:
+        raise ValueError("The capture log has no saved views")
+    rows = {row["reader_position"]: row for row in log["rows"]}
+    decisions = read_json(decisions_path).get("views")
+    if not isinstance(decisions, list) or not decisions:
+        raise ValueError("Supply a nonempty list of reviewed views")
+    pages, last = [], 0
+    for decision in decisions:
+        current = decision["reader_position"]
+        if type(current) is not int or current <= last or current not in rows:
+            raise ValueError("Reviewed views must follow the saved capture order")
+        row = rows[current]
+        reason = decision.get("spread_review")
+        if current in ambiguous and (not isinstance(reason, str) or not reason.strip()):
+            raise ValueError(f"Explain how repeated spread content was resolved at reader position {current}")
+        image = log_path.parent / row["image"]
+        logical = decision.get("pages", [])
+        check_logical_crops(logical, profile, log["frame_size"])
+        for page in logical:
+            pages.append({
+                "id": identifier(page.get("id")), "kind": page.get("kind", "text"),
+                "crop": page["crop"], "image": relative_path(image, output.parent),
+                "image_sha256": row["image_sha256"], "reader_position": current,
+                **({"spread_review": reason} if reason else {}),
+            })
+        last = current
+    index = {"schema_version": 1, "layout": profile["layout"], "pages": pages}
+    indexed_pages(output, index)
+    save_json(output, index)
+    return len(pages)
 
 
 def import_pages(index_path, layout, first, image_paths):
@@ -564,7 +678,8 @@ def import_pages(index_path, layout, first, image_paths):
             image.load()
         seen.add(image_path)
         path = image_path.relative_to(index_path.parent) if image_path.is_relative_to(index_path.parent) else image_path
-        pages.append({"id": f"p{number:05}", "kind": "text", "image": path.as_posix()})
+        pages.append({"id": f"p{number:05}", "kind": "text", "image": path.as_posix(),
+                      "image_sha256": file_digest(image_path)})
     save_json(index_path, {"schema_version": 1, "layout": layout, "pages": pages})
     return len(pages)
 
@@ -581,8 +696,16 @@ def main():
     imported.add_argument("--layout", required=True)
     imported.add_argument("--first", type=positive_int, default=1)
     imported.add_argument("images", nargs="+", type=Path)
+    preflight = commands.add_parser("preflight", help="Measure physical frame edges before OCR")
+    preflight.add_argument("index", type=Path)
+    logical = commands.add_parser("counter-pages", help="Create a logical crop index from reviewed reader views")
+    logical.add_argument("profile", type=Path)
+    logical.add_argument("log", type=Path)
+    logical.add_argument("decisions", type=Path)
+    logical.add_argument("output", type=Path)
     sample = commands.add_parser("sample", parents=[common], help="Save one calibration image without turning pages")
     sample.add_argument("output", type=Path)
+    sample.add_argument("--auto-book", action="store_true", help="Use the foreground Brave book with a titleless profile")
     counter = commands.add_parser("counter", parents=[arm], help="Capture a full book from the active Brave window")
     default_profile = Path(__file__).resolve().parents[1] / "references" / "brave-reader.json"
     counter.add_argument("profile", nargs="?", type=Path, default=default_profile,
@@ -607,13 +730,23 @@ def main():
     run.add_argument("--label-language", default="eng")
     args = parser.parse_args()
     try:
+        if args.command == "preflight":
+            print(json.dumps(frame_report(indexed_pages(args.index, read_json(args.index))), indent=2))
+            return
         if args.command == "import":
             count = import_pages(args.index, args.layout, args.first, args.images)
+            report_warnings(frame_report(indexed_pages(args.index, read_json(args.index))))
             print(f"Verified and indexed {count} images.")
+            return
+        if args.command == "counter-pages":
+            count = counter_pages(args.log, args.profile, args.decisions, args.output)
+            report_warnings(frame_report(indexed_pages(args.output, read_json(args.output))))
+            print(f"Verified and indexed {count} logical pages.")
             return
         from windows_reader import WindowsReader
 
-        auto_book = args.command == "counter" and args.index is None
+        auto_book = ((args.command == "counter" and args.index is None)
+                     or (args.command == "sample" and args.auto_book))
         profile = read_profile(args.profile, require_labels=args.command == "run", auto_book=auto_book)
         key = None
         read_label = None
@@ -632,7 +765,8 @@ def main():
         time.sleep(args.arm_seconds)
         reader = WindowsReader(None if auto_book else profile["window_title"], key=key)
         if args.command == "sample":
-            write_png(args.output, crop(reader.grab().convert("RGB"), profile["region"]))
+            check_window_size(reader, profile)
+            write_png(args.output, guarded_grab(reader, profile))
             return
         if args.command == "counter":
             if auto_book:
@@ -648,7 +782,7 @@ def main():
         next_page = capture(reader, profile, args.index, args.first, args.last, read_label,
                             timeout=args.timeout, observe=args.observe, advance_from_last=args.advance_from_last, setup_evidence=args.setup_evidence)
         print(f"Capture complete. Next numbered page is {next_page}.")
-    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
         parser.exit(1, f"Capture stopped: {exc}\n")
 
 
