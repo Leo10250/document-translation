@@ -164,11 +164,11 @@ Set the manifest's required top-level `"editorial_profile": "editorial.json"` to
   "glossary": {
     "entries": [
       {
-        "source": "ティナーシャ",
-        "target": "缇娜夏",
+        "source": "水位計",
+        "target": "水位计",
         "status": "verified",
-        "forbidden": ["蒂娜夏"],
-        "evidence": "Licensed series edition and first appearance"
+        "forbidden": ["水位表"],
+        "evidence": "Instrument label in the sample river survey"
       }
     ]
   },

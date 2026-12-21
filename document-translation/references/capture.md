@@ -18,7 +18,7 @@ Open the book at position 1. Use the installed skill directory for the capture c
 python -B "<skill-dir>/scripts/capture_pages.py" counter --arm-seconds 8
 ```
 
-The default [Brave layout](brave-reader.json) was calibrated on a maximized window measuring 2578 × 1398 physical pixels including borders, with the bookmarks bar visible and Left advancing. The script checks window dimensions. Confirm zoom, toolbar layout and the forward key when changing displays or reader settings.
+The default [Brave layout](brave-reader.json) expects a maximized window with the bookmarks bar visible and Left advancing. The script checks the physical window dimensions, including borders, against `window_size` in the profile. Confirm zoom, toolbar layout and the forward key when changing displays or reader settings.
 
 The script verifies the foreground process is Brave, locks onto the exact window title, and prints the selected book folder. Look under `~/Documents/BookCaptures/<title> - <fingerprint>/` for `index.json` and `screenshots/`. Use `--output-root "D:\Books"` to change the parent folder. Keep the same root to resume. A completed book is verified without recapturing it.
 
@@ -52,7 +52,7 @@ To choose a specific index yourself, add `window_title` with a narrow title frag
 python -B "<skill-dir>/scripts/capture_pages.py" counter .\profile.json "$HOME\Documents\BookCaptures\BookOne\index.json" --arm-seconds 8
 ```
 
-The command detects the total automatically. Optionally use `--total 351` to check a known total, `--setup-evidence cover.png` to match a reviewed starting view, and `--timeout 45` to allow slower loads. The default wait is 30 seconds per view. Run from a desktop session that can read the browser accessibility tree and send page-turn keys. In a restricted agent sandbox, either operation can fail even when screenshots work.
+The command detects the total automatically. Optionally use `--total 100` to check a known total, `--setup-evidence cover.png` to match a reviewed starting view, and `--timeout 45` to allow slower loads. The default wait is 30 seconds per view. Run from a desktop session that can read the browser accessibility tree and send page-turn keys. In a restricted agent sandbox, either operation can fail even when screenshots work.
 
 The script waits for a counter change of one or two positions and for stable, changed source pixels. It checks the position again before accepting the view, verifies the PNG, commits the index and rechecks the counter before turning. It stops on conflicting counters, unexpected jumps, changed totals or a stalled view. If interrupted, rerun the same command with the same profile and index on the last saved view or the following view. Match any setup evidence to the current screen. Resume verifies stored hashes and geometry. A completed index is checked and returned without turning.
 
