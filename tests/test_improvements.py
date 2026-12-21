@@ -16,7 +16,9 @@ import epub_preview
 import inspect_source
 import recognition_candidate
 import review_tasks
+import running_titles
 import source_screen
+import translation_batch
 from source_files import Page, file_digest, page_image, read_json, save_json
 from source_text import parse_source, raw_outputs, save_source, source_document
 from ndl_fixtures import native
@@ -80,6 +82,38 @@ class ImprovementTests(unittest.TestCase):
 
     def sample_columns(self):
         return [{'text': self.BODY[:40], 'box': [x, 10, x + 20, 810]} for x in (120, 150, 180)]
+
+    def test_title_selection_cannot_transfer_to_another_preview_revision(self):
+        source = self.mapped_page([{"text": "Title", "box": [20, 10, 110, 18]}])
+        image = self.root / "p01.png"
+        frame = Image.new("RGB", (200, 1000), "white")
+        frame.paste("black", (20, 10, 110, 18))
+        frame.save(image)
+        doc = read_json(source)
+        _, doc["source"] = page_image(Page("p01", image, "text", None))
+        save_source(source, doc)
+        first = running_titles.preview([source], source, "p01-l0001", self.root / "first")
+        doc["raw_key"] = "raw-v2"
+        save_source(source, doc)
+        second = running_titles.preview([source], source, "p01-l0001", self.root / "second")
+        before = file_digest(source)
+        with self.assertRaisesRegex(ValueError, "selection"):
+            running_titles.apply(second, list(first["members"]), "Checked old title")
+        self.assertEqual(file_digest(source), before)
+        selected = list(second["members"])
+        result = running_titles.apply(second, selected, "Checked current title")
+        self.assertEqual(result["completed"], selected)
+        self.assertEqual(running_titles.apply(second, selected, "Checked current title"), result)
+
+    def test_explicit_conservative_screening_requires_cache_on_maps(self):
+        path = self.mapped_page(self.sample_columns())
+        with self.assertRaisesRegex(ValueError, "screen-cache"):
+            translation_batch.prepare([path], root=self.root, unit="a", screen_policy="conservative")
+        cache = self.root / "screen"
+        source_screen.screen([path], cache, policy="conservative")
+        ledger = translation_batch.prepare([path], root=self.root, unit="a", screen_policy="conservative",
+                                           screen_cache=cache)
+        self.assertEqual(len(ledger["passages"]), 3)
 
     def test_conservative_screen_preserves_disagreement_and_cached_only_checks(self):
         repeated = 'あいうえお' * 6

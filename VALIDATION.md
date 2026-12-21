@@ -83,7 +83,7 @@ The conservative arm used 66 split results, compared with 52 computed by the fre
 
 These measurements show 19.8% fewer findings and 37.0% fewer flagged pages, plus less evidence preparation in the grouped workflow. They measure software runtime and review workload proxies. The 15% target for total manual review time still needs a timed independent trial. The Volume VIII labels were already known during development, and unflagged text lacks exhaustive ground truth. The conservative screen remains opt-in until review on unseen material. The [implementation plan](OCR_REVIEW_PLAN.md) describes the held-out protocol. The reproducible drivers under `experiments/` take local inputs and write private results. Tracked tests use synthetic images and recognizer doubles.
 
-The test suite passed on both branches, with 108 tests on local main and 138 on the feature branch. The rebuilt Volume VIII excerpt passed EPUBCheck with zero errors and warnings. The attempted incomplete full-volume export failed and the verified excerpt remained readable.
+The test suite passed on both branches, with 108 tests on local main and 140 on the feature branch. The final review added two regression cases. A saved title selection now binds to the source revision and matching patch, and selecting conservative screening for source maps requires a cache. The scorer checks actual image-backed exclusions before attributing cleared findings to running titles. The rebuilt Volume VIII excerpt passed EPUBCheck with zero errors and warnings. The attempted incomplete full-volume export failed and the verified excerpt remained readable.
 
 ## Integration evidence
 

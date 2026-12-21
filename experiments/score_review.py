@@ -4,6 +4,11 @@ from collections import Counter
 import csv
 import json
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "document-translation/scripts"))
+from inspect_source import checked_source
+from source_screen import verified_line
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument("audit", type=Path)
@@ -32,7 +37,17 @@ def key(item):
 
 actual = Counter(map(key, rows))
 title_members = read(args.titles)["members"].values() if args.titles else []
-titles = {item["id"] for item in title_members}
+titles = set()
+title_pages = set()
+for member in title_members:
+    path = Path(member["source"])
+    doc = checked_source(path)
+    line = next(line for line in doc["lines"] if line["id"] == member["id"])
+    if line["status"] == "excluded" and verified_line(path, doc, line):
+        assert doc["source"]["image_sha256"] == member["image_sha256"]
+        assert doc["raw_key"] == member["raw_key"] and line["bbox"] == member["bbox"]
+        titles.add((doc["page_id"], line["id"]))
+        title_pages.add(doc["page_id"])
 deferred = {item["id"] for item in after.get("deferred", [])}
 alerts = {item.get("id") for item in rows}
 checks, states = [], Counter()
@@ -46,19 +61,19 @@ for item, label in zip(original, ledger):
     if actual[key(item)]:
         actual[key(item)] -= 1
         action = "retained"
-    elif label["verdict"] == "layout check" and args.titles:
+    elif label["verdict"] == "layout check" and item["page"] in title_pages:
         revised = [k for k,v in actual.items() if v and k[:3] == key(item)[:3]
                    and set(k[3]) == set(item["limits"]) - {"unsupported_body_layout"}]
         assert len(revised) == 1, ("lost layout check", key(item))
         actual[revised[0]] -= 1
         action = "retained with revised limits"
-    elif item.get("id") in titles:
+    elif (item["page"], item.get("id")) in titles:
         action = "verified title"
         assert label["verdict"] in ("match", "header error")
     elif item.get("id") in deferred:
         action = "deferred"
         assert label["verdict"] == "match"
-    elif label["verdict"] == "redundant fallback" and args.titles:
+    elif label["verdict"] == "redundant fallback" and item["page"] in title_pages:
         action = "title-only fallback cleared"
     else:
         raise AssertionError(("unexplained disappearance", key(item)))

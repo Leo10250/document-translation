@@ -69,6 +69,8 @@ def prepare(files, *, root, unit, first_block=1, last_block=None, screen_cache=N
         if document:
             source = document['passages'][stop]
             next_anchor['source_ref'] = {'file': relative_path(map_path, root), 'passage': source['id'], 'revision': source['revision']}
+    if maps and screen_policy != "legacy" and screen_cache is None:
+        raise ValueError("Supply --screen-cache to enforce the selected screening policy on source maps")
     if screen_cache is not None and maps:
         from source_screen import require_clear
 

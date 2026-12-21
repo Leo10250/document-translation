@@ -68,9 +68,9 @@ def preview(sources, exemplar, line_id, output, *, title_width=None):
                 strip, candidate_patch = strip_patch(frame, candidate, width)
                 if candidate_patch != patch:
                     continue
-                row = binding(doc, candidate)
-                key = digest([str(path), row["id"]])[:20]
-                members[key] = dict(row, source=str(path))
+                row = dict(binding(doc, candidate), source=str(path))
+                key = digest([signature, row])[:20]
+                members[key] = row
                 strips.append((key, row, strip))
     output.mkdir(parents=True)
     sheets = []
@@ -101,7 +101,9 @@ def apply(manifest, selection, reason):
         raise ValueError("Duplicate title selection")
     staged, seen, completed = {}, set(), []
     for key in selection:
-        row = manifest["members"][key]
+        row = manifest["members"].get(key)
+        if not row or digest([manifest["patch"], row])[:20] != key:
+            raise ValueError("Stale title selection. Review the current preview and select its members again.")
         path = Path(row["source"]).resolve()
         if (path, row["id"]) in seen:
             raise ValueError("Duplicate selected line")
