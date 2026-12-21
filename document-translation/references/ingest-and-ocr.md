@@ -142,6 +142,24 @@ Use illustration instead of blank for verified artwork-only content. Resolve any
 
 For work that requires clearance, explicitly confirm queued lines and use full-page evidence with `review-lines` to confirm every remaining recognized line on layout-fallback pages. Run `screen <maps> --cache <screen-cache> --check` to test clearance from cached results and current evidence without running OCR. Missing or stale records, pending warnings and unresolved layout fallbacks fail the check. `translation_batch.py prepare --screen-cache <screen-cache>` enforces the same clearance on every supplied map, including maps used only in part, and can reject an otherwise translatable page.
 
+### Repeated running titles
+
+Use `inspect_source.py titles MAP ... --exemplar MAP --id LINE --output NEW_DIRECTORY` with a visually verified title strip. If the exemplar contains a leading folio, supply the verified width of the title text alone with `--title-width`. Open every returned sheet at native resolution and check the entire strip. Then pass the preview and a JSON selection with `members` and `reason` to `inspect_source.py exclude-titles TITLES.json SELECTION.json`. The selection uses the full member keys from the manifest. Keep headings, dividers and ambiguous strips for individual review. Rescreen after applying the per-line decisions. A partial run reports completed and pending keys.
+
+### Trial repetition screening
+
+Use `screen MAP ... --cache CACHE --policy conservative` for the opt-in trial. It runs the split on shorter columns that meet the 20:1 aspect ratio. It keeps every disagreement, incompatible closing quotes, failed retries and unsupported geometry. Exact agreement can defer a repetition alert. The JSON `deferred` entries retain the original reading, comparison and digest for audit. Read the originals during translation and use the same policy with `screen --check` and `translation_batch.py prepare --screen-policy conservative --screen-cache CACHE`. Use the legacy default to reproduce earlier queues.
+
+### Short-column suggestions
+
+For a flagged narrow column, run `recognition_candidate.py MAP CANDIDATES LINE --short-column`. The candidate records the actual crop and changes from the current reading. It uses a two-pixel margin where the crop stays inside the logical page and clear of adjacent line and ruby boxes. Inspect the original with `show MAP --id LINE --context 1` and verify the whole line and its neighbors. Use `correct --expect-text` to save a decision. The suggestion does not clear the alert.
+
+### Grouped page review
+
+Add `--tasks` to the screen command for a page-oriented view of structural and layout findings and individual column tasks. Supply `--candidates DIRECTORY` to include current short-column suggestions and `--frames PREFLIGHT.json` to link physical capture concerns. Each grouped item points back to its original finding. The full page, reading order and drawing coordinates are available for inspection. Open clean full-resolution evidence with `show MAP --full-page`.
+
+To save a larger set of individually reviewed lines, pass the task revision and explicit line decisions to `review-task-lines MAP SELECTION.json --evidence PAGE.png`. Include each line’s current `expected_text`. The command saves groups of up to 32 with the same disposition and returns completed and pending IDs. Reopen the task before continuing a partial save. Use the existing order, figure, page and block commands for separate decisions. Rescreen after reviewing a page.
+
 ## Illustration coverage and placement
 
 During the same reading, compare candidate bounds with the original, check for missed illustrations, and retain captions and prose on mixed pages. Native XML 図版 blocks supply candidates. Extract from original-resolution pixels and validate bounds and decoding.

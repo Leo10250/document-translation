@@ -94,19 +94,23 @@ def review_line(path, line_id, *, after=None, decision="included", reason, image
                                'expected_text': expected_text}], image=image)
 
 
-def review_lines(path, decisions, *, image):
+def review_lines(path, decisions, *, image, expected_revision=None):
     """One atomic save for a bounded, homogeneous set of individually viewed lines."""
     if not isinstance(decisions, list) or not 1 <= len(decisions) <= 32:
         raise ValueError('Supply 1–32 explicit line decisions')
     ids = [d['id'] for d in decisions]
     if len(set(ids)) != len(ids) or len({d.get('decision', 'included') for d in decisions}) != 1:
         raise ValueError('Use unique IDs and homogeneous dispositions; review mixed cases separately')
+    if expected_revision is not None and file_digest(path) != expected_revision:
+        raise ValueError("Source map changed after selection")
     document = checked_source(path)
     for decision in decisions:
         store_line_review(document, decision['id'], after=decision.get('after'),
                           decision=decision.get('decision', 'included'), reason=decision['reason'], image=image,
                           root=path.parent, expected_text=decision.get('expected_text'))
     updated = refresh(document)
+    if expected_revision is not None and file_digest(path) != expected_revision:
+        raise ValueError("Source map changed during review")
     save_source(path, updated)
     return updated
 
@@ -302,6 +306,10 @@ def main():
     screening.add_argument("sources", type=Path, nargs="+")
     screening.add_argument("--cache", type=Path, required=True, help="Project-owned screening cache directory")
     screening.add_argument("--check", action="store_true", help="Check cached results and reviews without OCR")
+    screening.add_argument("--policy", choices=("legacy", "conservative"), default="legacy")
+    screening.add_argument("--tasks", action="store_true", help="Include a grouped review plan")
+    screening.add_argument("--candidates", type=Path, help="Include verified short-column suggestions in tasks")
+    screening.add_argument("--frames", type=Path, help="Link physical edge warnings from capture preflight")
     contacts = commands.add_parser("contact-sheets", help="Overview for missed artwork; not transcription evidence")
     contacts.add_argument("source", type=Path, help="Capture index")
     contacts.add_argument("output", type=Path)
@@ -347,12 +355,41 @@ def main():
     group.add_argument('decisions', type=Path,
                        help='JSON object with a decisions array: id, reason, optional after/decision/expected_text')
     group.add_argument('--evidence', type=Path, required=True)
+    task_lines = commands.add_parser("review-task-lines", help="Apply explicit decisions using full-page evidence")
+    task_lines.add_argument("source", type=Path)
+    task_lines.add_argument("decisions", type=Path, help="JSON with revision and decisions")
+    task_lines.add_argument("--evidence", type=Path, required=True)
+    titles = commands.add_parser("titles", help="Preview exact running-title matches")
+    titles.add_argument("sources", type=Path, nargs="+")
+    titles.add_argument("--exemplar", type=Path, required=True)
+    titles.add_argument("--id", required=True)
+    titles.add_argument("--title-width", type=positive_int, help="Title pixels excluding an optional leading folio")
+    titles.add_argument("--output", type=Path, required=True)
+    apply_titles = commands.add_parser("exclude-titles", help="Apply explicitly viewed title exclusions")
+    apply_titles.add_argument("manifest", type=Path)
+    apply_titles.add_argument("selection", type=Path, help="JSON with selected member IDs and reason")
     args = parser.parse_args()
     try:
+        if args.command in ("titles", "exclude-titles"):
+            from running_titles import apply, preview
+
+            if args.command == "titles":
+                result = preview(args.sources, args.exemplar, args.id, args.output, title_width=args.title_width)
+            else:
+                selection = read_json(args.selection)
+                result = apply(read_json(args.manifest), selection["members"], selection["reason"])
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return int(bool(result.get("pending")))
         if args.command == "screen":
             from source_screen import screen
 
-            result = screen(args.sources, args.cache, cached_only=args.check)
+            result = screen(args.sources, args.cache, cached_only=args.check, policy=args.policy)
+            if args.tasks:
+                from review_tasks import project
+
+                result["grouped"] = project(result, candidates=args.candidates,
+                                            frames=json.loads(args.frames.read_text(encoding="utf-8-sig"))
+                                            if args.frames else ())
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return int(args.check and not result["summary"]["ready"])
         source = args.source.resolve()
@@ -394,6 +431,14 @@ def main():
         elif args.command == 'review-lines':
             doc = review_lines(source, read_json(args.decisions)['decisions'], image=args.evidence.resolve())
             result = {'page': doc['page_id'], 'coverage': doc['coverage']}
+        elif args.command == "review-task-lines":
+            from review_tasks import apply_lines
+
+            selection = read_json(args.decisions)
+            result = apply_lines(source, selection["decisions"], image=args.evidence.resolve(),
+                                 revision=selection["revision"])
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return int(bool(result["pending"]))
         elif args.command == "contact-sheets":
             result = contact_sheets(source, args.output, columns=args.columns)
         else:

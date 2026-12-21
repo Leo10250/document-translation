@@ -80,10 +80,12 @@ def file_digest(path):
         return hashlib.file_digest(handle, "sha256").hexdigest() if hasattr(hashlib, "file_digest") else hashlib.sha256(handle.read()).hexdigest()
 
 
-def page_image(page):
+def page_image(page, *, inspect_frame=None):
     """Return the indexed crop and its transform in EXIF-oriented source pixels."""
     from PIL import Image, ImageOps
 
+    if page.capture_blocker:
+        raise ValueError(f"{page.id}: confirmed clipped capture. {page.capture_blocker}")
     data = page.image.read_bytes()
     sha = verify_capture_hash(page, hashlib.sha256(data).hexdigest())
     with Image.open(BytesIO(data)) as source:
@@ -91,6 +93,8 @@ def page_image(page):
         original = ImageOps.exif_transpose(source).convert("RGB")
     if page.legacy_pixel_prefix and not hashlib.sha256(original.tobytes()).hexdigest().startswith(page.legacy_pixel_prefix):
         raise ValueError(f"{page.id}: legacy capture pixels changed: {page.image}")
+    if inspect_frame:
+        inspect_frame(original, sha)
     bounds = pixel_box(original.size, page.region)
     image = crop(original, page.region) if page.region else original
     identity = {
@@ -111,6 +115,7 @@ class Page:
     region: list | None
     expected_image_sha256: str | None = None
     legacy_pixel_prefix: str | None = None
+    capture_blocker: str | None = None
 
 
 def verify_capture_hash(page, actual):
@@ -151,7 +156,12 @@ def indexed_pages(path, index):
             expected = hashes[0].lower()
             if any(h.lower() != expected for h in hashes) or image_hashes.setdefault(image, expected) != expected:
                 raise ValueError(f"Conflicting capture hashes for {image}")
-        pages.append(Page(key, image, kind, region))
+        blocker = None
+        if review.get("status") == "clipped":
+            blocker = review.get("reason")
+            if not isinstance(blocker, str) or not blocker.strip() or "image_sha256" not in review:
+                raise ValueError(f"Bind the clipping decision to the image hash and supply a reason for {key}")
+        pages.append(Page(key, image, kind, region, capture_blocker=blocker))
     results = []
     for page in pages:
         expected = image_hashes.get(page.image)
@@ -162,5 +172,5 @@ def indexed_pages(path, index):
             if not match:
                 raise ValueError(f"Legacy capture has no verifiable fingerprint: {page.image}")
             legacy = match[1]
-        results.append(Page(page.id, page.image, page.kind, page.region, expected, legacy))
+        results.append(Page(page.id, page.image, page.kind, page.region, expected, legacy, page.capture_blocker))
     return results

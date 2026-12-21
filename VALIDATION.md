@@ -58,6 +58,33 @@ The translation and export experiment covered **pages 10–11**. Reading the ori
 
 Only aggregate observations are published. The full-volume run covers capture, OCR and screening. Translation fidelity was checked only for the excerpt. Live results are specific to this edition, layout and session.
 
+## Volume VIII OCR review improvements
+
+The comparison used local `main` at `e98478a` and the conservative policy on `ocr-review-efficiency`. Both arms screened all 363 logical pages with the same original pixels and native OCR. The conservative arm first applied visually verified running-title decisions to copies of the maps. The wider jacket OCR is a separate recovery test. Three warm runs and three cache-only runs followed a cold screening run per arm, using the same CPU and NDLOCR-Lite 2.0.0 installation.
+
+| Volume VIII | Local main | Conservative review |
+|---|---:|---:|
+| Findings | 237 | 190 |
+| Flagged pages | 81 | 51 |
+| Known original erroneous lines flagged or accounted for by verified exclusion | 46/46 | 46/46 |
+| Additional known below-threshold errors surfaced | 0/5 | 5/5 |
+| Cold screen | 31.05 s | 36.59 s |
+| Median warm screen | 0.76 s | 0.83 s |
+| Median cache-only check | 0.73 s | 0.85 s |
+| Evidence preparation | 10.26 s for 237 item views | 3.37 s for 54 grouped views |
+
+The conservative arm used 66 split results, compared with 52 computed by the fresh main run. The archived cache had 54 results because it retained two comparisons for previously reviewed lines. Timings include screen cache population and verification. Header preview and application took a separate 1.44 s and 2.24 s of machine time. Single cold measurements are sensitive to model and filesystem startup. Warm and cache-only output reproduced the findings.
+
+1. **Capture.** Preflight found the jacket as the only lateral warning across 188 frames. Its two outside columns were each 86.812% below the grayscale cutoff. Eleven recognized lines were within five pixels of a physical edge. The 2044 × 1236 original exactly matched the center of the 2560 × 1236 recapture. Reprocessing the wider original under the same page ID recovered the cut biography and design material and produced a new raw OCR identity. The advisory rule detected all nine injected lateral cuts across three prose pages. Full-bleed artwork on the wider capture still produced a warning.
+2. **Running titles.** The preview found all 35 strips. Thirty-four new exclusions and one reused decision resolved 29 structural findings and 11 title-only fallbacks. Five titles had been included without warnings. Seven header numeral errors were accounted for by exclusion. Four other full-page checks stayed open with fewer applicable limits.
+3. **Repetition.** The 75-case panel produced 15 review alerts, including all seven known errors. Sixteen of the original alerts were deferred. Nine previously quiet cases came into review. Four matching columns stayed in the queue because they fell below the 20:1 guard. The scored ledger accounted for all 237 original rows and kept the 11 known omissions, 21 meaningful layout checks and three invalid blocks visible pending review.
+4. **Short columns.** The 108-case rerun compared whole, split, and padded readings. All 12 production suggestions matched the existing visual reference after normalization, reducing 153 edits to zero in that subset. The 53 additional controls still showed 23 edits with padding versus five in the original OCR, including an 18-edit regression on one line. The suggestion leaves the original text and alert intact until an explicit image-backed decision.
+5. **Grouped review.** Flattening the 54 tasks reproduced all 190 findings exactly. The tasks comprise 27 full-page views and 27 column views, plus the separate title verification and capture warning. Preparing those views took 3.37 s versus 11.02 s for 190 separate crops on the same findings. On pages 8 and 77, 38 and 21 explicit decisions produced identical source-map results to individual review. Page 8 resumed after a simulated interruption following the first 32 decisions.
+
+These measurements show 19.8% fewer findings and 37.0% fewer flagged pages, plus less evidence preparation in the grouped workflow. They measure software runtime and review workload proxies. The 15% target for total manual review time still needs a timed independent trial. The Volume VIII labels were already known during development, and unflagged text lacks exhaustive ground truth. The conservative screen remains opt-in until review on unseen material. The [implementation plan](OCR_REVIEW_PLAN.md) describes the held-out protocol. The reproducible drivers under `experiments/` take local inputs and write private results. Tracked tests use synthetic images and recognizer doubles.
+
+The test suite passed on both branches, with 108 tests on local main and 138 on the feature branch. The rebuilt Volume VIII excerpt passed EPUBCheck with zero errors and warnings. The attempted incomplete full-volume export failed and the verified excerpt remained readable.
+
 ## Integration evidence
 
 | Area | Observed result |
