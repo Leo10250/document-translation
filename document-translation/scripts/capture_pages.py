@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import math
 from io import BytesIO
 import os
@@ -18,6 +19,7 @@ from PIL import Image, ImageOps, ImageStat
 
 from source_text import area, intersection, relative_path
 from source_files import box, crop, digest, file_digest, identifier, indexed_pages, pixel_box, positive_int, read_json, save_atomic, save_json
+from frame_check import CONTACT, frame_report, measure_edges, report_warnings
 
 
 def tesseract_path(configured):
@@ -327,6 +329,13 @@ def write_png(path, frame):
     buffer = BytesIO()
     frame.save(buffer, format="PNG", compress_level=2)
     save_atomic(path, buffer.getvalue(), check=verify)
+    warn_frame(path, frame)
+
+
+def warn_frame(path, frame):
+    edges = measure_edges(frame)
+    report_warnings([{"image": path, "suspect": [side for side in ("left", "right")
+                                                 if edges[side] >= CONTACT]}])
 
 
 def capture(reader, profile, index_path, first, last, read_label, *, timeout, observe=False, advance_from_last=False, setup_evidence=None):
@@ -356,6 +365,7 @@ def capture(reader, profile, index_path, first, last, read_label, *, timeout, ob
                     last_source = source_signature(saved_image.convert("RGB"), profile)
                 if hashes == {None}:
                     pixels = fingerprint(saved_image.convert("RGB"))
+                warn_frame(image, saved_image)
             if hashes != {None}:
                 if hashes != {file_digest(image)}:
                     raise ValueError('Previously accepted capture bytes changed or hash records disagree')
@@ -480,6 +490,8 @@ def counter_index(path, profile, book=None, *, ambiguous=None):
             _, needs_review = spread_changes(profile, previous, signature, frame, current - last)
             if needs_review:
                 ambiguous.add(current)
+        else:
+            warn_frame(path.parent / file, frame)
         last = current
     if index.get("complete") is not (last == total):
         raise ValueError("Reader completion status disagrees with the last saved position")
@@ -684,6 +696,8 @@ def main():
     imported.add_argument("--layout", required=True)
     imported.add_argument("--first", type=positive_int, default=1)
     imported.add_argument("images", nargs="+", type=Path)
+    preflight = commands.add_parser("preflight", help="Measure physical frame edges before OCR")
+    preflight.add_argument("index", type=Path)
     logical = commands.add_parser("counter-pages", help="Create a logical crop index from reviewed reader views")
     logical.add_argument("profile", type=Path)
     logical.add_argument("log", type=Path)
@@ -716,12 +730,17 @@ def main():
     run.add_argument("--label-language", default="eng")
     args = parser.parse_args()
     try:
+        if args.command == "preflight":
+            print(json.dumps(frame_report(indexed_pages(args.index, read_json(args.index))), indent=2))
+            return
         if args.command == "import":
             count = import_pages(args.index, args.layout, args.first, args.images)
+            report_warnings(frame_report(indexed_pages(args.index, read_json(args.index))))
             print(f"Verified and indexed {count} images.")
             return
         if args.command == "counter-pages":
             count = counter_pages(args.log, args.profile, args.decisions, args.output)
+            report_warnings(frame_report(indexed_pages(args.output, read_json(args.output))))
             print(f"Verified and indexed {count} logical pages.")
             return
         from windows_reader import WindowsReader

@@ -14,6 +14,7 @@ import time
 from uuid import uuid4
 
 from source_files import digest, file_digest, indexed_pages, page_image, pixel_box, positive_int, read_json, save_atomic, save_json, verify_capture_hash
+from frame_check import CONTACT, measure_edges, near_edge_lines, report_warnings
 from source_text import parse_source, raw_outputs, refresh, relative_path, save_source
 
 
@@ -251,10 +252,16 @@ def batch(index_path, output, python=sys.executable, *, batch_size=16, timeout=6
                          "cache_key": key, "coverage": doc["coverage"], "visually_verified": False,
                          "issues": doc["issues"], "review_lines": [line["id"] for line in doc["lines"] if line["status"] == "review"],
                          "illustrations": len(doc["figures"]), "stale_reviews": doc["stale_reviews"]}
+        near = near_edge_lines(doc["lines"], identity["image_size"][0])
+        if len(near) >= 2:
+            rows[page.id]["physical_edge_lines"] = near
 
     pending = []
     stem_images = {}
+    frame_pages = {}
+    seen_frames = set()
     for page in pages:
+        frame_pages.setdefault(page.image, []).append(page.id)
         for stem in {page.image.stem.casefold(), page.id.casefold()}:
             stem_images.setdefault(stem, set()).add(page.image)
     ambiguous_stems = {stem for stem, images in stem_images.items() if len(images) > 1}
@@ -264,14 +271,24 @@ def batch(index_path, output, python=sys.executable, *, batch_size=16, timeout=6
             if prior.get("source"):
                 try:
                     source = read_json(output / prior["source"])["source"]
-                    if (verify_capture_hash(page, file_digest(page.image)) != source["image_sha256"]
+                    if (page.capture_blocker
+                            or verify_capture_hash(page, file_digest(page.image)) != source["image_sha256"]
                             or list(pixel_box(tuple(source["image_size"]), page.region)) != source["crop_box"]):
                         rows[page.id] = {**prior, "status": "stale", "ocr_processed": False, "detail": "Source inventory/image changed; refresh this page"}
                 except (OSError, ValueError, KeyError):
                     rows[page.id] = {**prior, "status": "stale", "ocr_processed": False, "detail": "Prior source evidence unavailable"}
             continue
         try:
-            image, identity = page_image(page)
+            def inspect_frame(frame, sha):
+                key = (page.image, sha)
+                if key in seen_frames:
+                    return
+                seen_frames.add(key)
+                edges = measure_edges(frame)
+                report_warnings([{"image": page.image, "pages": frame_pages[page.image],
+                                  "suspect": [side for side in ("left", "right") if edges[side] >= CONTACT]}])
+
+            image, identity = page_image(page, inspect_frame=inspect_frame)
             imported = import_stem(import_dir, page, identity, ambiguous_stems) if import_dir else None
             key = digest({"pixels": identity["pixel_digest"], "configuration": configuration if not imported else {"import_files": imported[2]},
                           "input_box": imported[1] if imported else identity["crop_box"]})

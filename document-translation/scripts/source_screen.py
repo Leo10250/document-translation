@@ -10,13 +10,16 @@ from statistics import median
 from PIL import Image
 
 from inspect_source import checked_source
-from recognition_candidate import RECIPE as SPLIT_RECIPE, candidate, recognizer, split_eligible
+from recognition_candidate import (RECIPE as SPLIT_RECIPE, REPETITION_RECIPE, candidate, candidate_filename,
+                                   recognizer, split_eligible, verify)
 from source_files import digest, identifier, read_json, save_json
 from source_text import check_evidence, contains
 
 
 RECIPE = "vertical-pitch4-repeat5-gap12-run6-split5-v1"
 REPETITION = re.compile(r"(.{5,}).{0,12}\1|(.)\2{5,}")
+POLICIES = ("legacy", "conservative")
+CONSERVATIVE_VERSION = "repeat-exact-quote-aspect20-v2"
 
 
 def geometry(bounds, box):
@@ -124,7 +127,43 @@ def verified_layout(path, doc, lines):
         return False
 
 
-def screen(paths, cache, *, cached_only=False):
+def quote_conflicts(lines):
+    expected = []
+    conflicts = set()
+    for line in lines:
+        if line["status"] == "excluded":
+            continue
+        for char in line["text"]:
+            if char in "「『":
+                expected.append("」" if char == "「" else "』")
+            elif char in "」』" and expected and expected.pop() != char:
+                conflicts.add(line["id"])
+    return conflicts
+
+
+def verified_split(cache, doc, line, guess):
+    try:
+        filename = guess["candidate_file"]
+        if not re.fullmatch(re.escape(line["id"]) + r"-[0-9a-f]{24}\.json", filename):
+            return False
+        record = read_json(cache / "candidates" / filename)
+        verify(record, doc, record["input"]["runtime"], recipe=REPETITION_RECIPE)
+        segments = record["segments"]
+        text = normalized(record["candidate"])
+        return (candidate_filename(record["input"]) == filename
+                and record["input"]["line"] == line["id"]
+                and record["result_digest"] == guess["result_digest"]
+                and len(segments) == 2 and all(normalized(s["text"]) for s in segments)
+                and record["candidate"] == "".join(s["text"] for s in segments) == guess["candidate"]
+                and edit_distance(normalized(line["raw_text"]), text) == guess["distance"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
+def screen(paths, cache, *, cached_only=False, policy="legacy"):
+    if policy not in POLICIES:
+        raise ValueError(f"Unknown screening policy: {policy}")
+    conservative = policy == "conservative"
     paths = [Path(path).resolve() for path in paths]
     if not paths or len(set(paths)) != len(paths):
         raise ValueError("Supply distinct source maps for the chapter or section")
@@ -132,6 +171,9 @@ def screen(paths, cache, *, cached_only=False):
     report = {"review": [], "attention": [], "full_page_review_reused": [], "summary": {
         "pages": len(paths), "cached_pages": 0, "initial_candidates": 0, "split_results": 0}}
     summary = report["summary"]
+    if conservative:
+        report["deferred"] = []
+        summary["policy"] = CONSERVATIVE_VERSION
     readable = set()
     retry = None
     unavailable = None
@@ -144,8 +186,11 @@ def screen(paths, cache, *, cached_only=False):
             bounds = source["crop_box"]
             raw = [{key: line[key] for key in ("id", "raw_text", "type", "bbox")} for line in doc["lines"]
                    if line["detected_status"] != "excluded"]
-            identity = digest([RECIPE, SPLIT_RECIPE, where["page"], doc["raw_key"], bounds, source["pixel_digest"],
-                               source["image_sha256"], sorted(raw, key=lambda line: line["id"])])
+            parts = [RECIPE, SPLIT_RECIPE, where["page"], doc["raw_key"], bounds, source["pixel_digest"],
+                     source["image_sha256"], sorted(raw, key=lambda line: line["id"])]
+            if conservative:
+                parts.extend([CONSERVATIVE_VERSION, REPETITION_RECIPE])
+            identity = digest(parts)
             record_path = cache / "pages" / f"{where['page']}-{identity}.json"
             result = read_cache(record_path, identity)
             changed = result is None
@@ -166,6 +211,7 @@ def screen(paths, cache, *, cached_only=False):
 
         summary["initial_candidates"] += len(result["signals"])
         active = []
+        conflicts = quote_conflicts(doc["lines"]) if conservative else set()
         for line in doc["lines"]:
             key = line["id"]
             if line["status"] == "excluded" and line["detected_status"] == "excluded":
@@ -182,9 +228,16 @@ def screen(paths, cache, *, cached_only=False):
                 reason = "structural_line_review"
             entry = {**where, "id": key, "text": line["text"], "reason": reason}
             if reason == "repetition":
+                if conservative and key in conflicts:
+                    entry["detail"] = "Current reading order has an incompatible closing quotation mark"
+                    report["review"].append(entry)
+                    continue
                 size = geometry(bounds, line["bbox"])
-                if size and split_eligible(*size):
+                recipe = REPETITION_RECIPE if conservative else SPLIT_RECIPE
+                if size and split_eligible(*size, recipe=recipe):
                     guess = result["splits"].get(key)
+                    if guess is not None and conservative and not verified_split(cache, doc, line, guess):
+                        guess = None
                     if guess is None and not cached_only and unavailable is None:
                         if retry is None:
                             try:
@@ -193,18 +246,26 @@ def screen(paths, cache, *, cached_only=False):
                                 unavailable = str(error)
                         if retry is not None:
                             try:
-                                derived = candidate(path, key, cache / "candidates", *retry)
+                                options = {"recipe": recipe} if conservative else {}
+                                derived = candidate(path, key, cache / "candidates", *retry, **options)
                                 text = normalized(derived["candidate"])
                                 if any(not normalized(segment["text"]) for segment in derived["segments"]):
                                     raise ValueError("Split OCR returned an empty segment")
                                 guess = {"distance": edit_distance(normalized(line["raw_text"]), text),
                                          "candidate": derived["candidate"], "result_digest": derived["result_digest"]}
+                                if conservative:
+                                    guess["candidate_file"] = candidate_filename(derived["input"])
                                 result["splits"][key] = guess
                                 changed = True
                             except Exception as error:
                                 entry["detail"] = str(error)
                     if guess is not None:
-                        if guess["distance"] < 5:
+                        if conservative and guess["distance"] == 0:
+                            report["deferred"].append({**entry, "comparison": guess["candidate"],
+                                                       "candidate_digest": guess["result_digest"],
+                                                       "detail": "Exact split agreement after whitespace normalization"})
+                            continue
+                        if not conservative and guess["distance"] < 5:
                             continue
                         entry.update({"split_distance": guess["distance"], "candidate": guess["candidate"]})
                     else:
@@ -227,8 +288,8 @@ def screen(paths, cache, *, cached_only=False):
     return report
 
 
-def require_clear(paths, cache):
-    report = screen(paths, cache, cached_only=True)
+def require_clear(paths, cache, *, policy="legacy"):
+    report = screen(paths, cache, cached_only=True, policy=policy)
     if not report["summary"]["ready"]:
         pending = report["attention"] + report["review"]
         first = pending[0]

@@ -81,6 +81,8 @@ def audit(binding, root, batches, figures):
     image_hashes = {}
     accepted_art, art_aliases = {}, {}
     for page in pages:
+        if page.capture_blocker:
+            issue('Indexed capture has confirmed clipping', page=page.id, detail=page.capture_blocker)
         if page.expected_image_sha256 or page.legacy_pixel_prefix or page.id in documents:
             if page.image not in image_hashes:
                 image_hashes[page.image] = (page_image(page)[1]["image_sha256"]

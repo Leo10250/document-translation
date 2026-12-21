@@ -15,7 +15,10 @@ except ImportError as exc:
 import epub_preview
 import inspect_source
 import recognition_candidate
+import review_tasks
+import running_titles
 import source_screen
+import translation_batch
 from source_files import Page, file_digest, page_image, read_json, save_json
 from source_text import parse_source, raw_outputs, save_source, source_document
 from ndl_fixtures import native
@@ -79,6 +82,80 @@ class ImprovementTests(unittest.TestCase):
 
     def sample_columns(self):
         return [{'text': self.BODY[:40], 'box': [x, 10, x + 20, 810]} for x in (120, 150, 180)]
+
+    def test_title_selection_cannot_transfer_to_another_preview_revision(self):
+        source = self.mapped_page([{"text": "Title", "box": [20, 10, 110, 18]}])
+        image = self.root / "p01.png"
+        frame = Image.new("RGB", (200, 1000), "white")
+        frame.paste("black", (20, 10, 110, 18))
+        frame.save(image)
+        doc = read_json(source)
+        _, doc["source"] = page_image(Page("p01", image, "text", None))
+        save_source(source, doc)
+        first = running_titles.preview([source], source, "p01-l0001", self.root / "first")
+        doc["raw_key"] = "raw-v2"
+        save_source(source, doc)
+        second = running_titles.preview([source], source, "p01-l0001", self.root / "second")
+        before = file_digest(source)
+        with self.assertRaisesRegex(ValueError, "selection"):
+            running_titles.apply(second, list(first["members"]), "Checked old title")
+        self.assertEqual(file_digest(source), before)
+        selected = list(second["members"])
+        result = running_titles.apply(second, selected, "Checked current title")
+        self.assertEqual(result["completed"], selected)
+        self.assertEqual(running_titles.apply(second, selected, "Checked current title"), result)
+
+    def test_explicit_conservative_screening_requires_cache_on_maps(self):
+        path = self.mapped_page(self.sample_columns())
+        with self.assertRaisesRegex(ValueError, "screen-cache"):
+            translation_batch.prepare([path], root=self.root, unit="a", screen_policy="conservative")
+        cache = self.root / "screen"
+        source_screen.screen([path], cache, policy="conservative")
+        ledger = translation_batch.prepare([path], root=self.root, unit="a", screen_policy="conservative",
+                                           screen_cache=cache)
+        self.assertEqual(len(ledger["passages"]), 3)
+
+    def test_conservative_screen_preserves_disagreement_and_cached_only_checks(self):
+        repeated = 'あいうえお' * 6
+        path = self.mapped_page(self.sample_columns() + [
+            {'text': repeated, 'box': [20, 10, 38, 490]},
+            {'text': repeated, 'box': [49, 10, 67, 490]},
+        ])
+        calls = iter((repeated[:15], repeated[15:], repeated[:15], repeated[15:-1] + '。'))
+        cache = self.root / 'screen'
+        with patch.object(source_screen, 'recognizer', return_value=(lambda image: next(calls), {"model": "test"})):
+            result = source_screen.screen([path], cache, policy='conservative')
+        self.assertEqual([r['id'] for r in result['deferred']], ['p01-l0004'])
+        self.assertEqual([r['id'] for r in result['review']], ['p01-l0005'])
+        with patch.object(source_screen, 'recognizer', side_effect=AssertionError('unexpected inference')):
+            replay = source_screen.screen([path], cache, policy='conservative', cached_only=True)
+        self.assertEqual(replay['review'], result['review'])
+        self.assertEqual(replay['deferred'], result['deferred'])
+        deferred = result['deferred'][0]['id']
+        next((cache / 'candidates').glob(f'{deferred}-*.json')).write_text('{}', encoding='utf-8')
+        damaged = source_screen.screen([path], cache, policy='conservative', cached_only=True)
+        self.assertEqual(damaged['deferred'], [])
+        self.assertIn(deferred, {r['id'] for r in damaged['review']})
+        self.assertEqual(source_screen.screen([path], cache, cached_only=True)['attention'][0]['reason'],
+                         'screening_cache_missing_or_stale')
+
+    def test_grouping_preserves_findings_and_needs_clean_page_evidence(self):
+        path = self.mapped_page(self.sample_columns())
+        report = source_screen.screen([path], self.root / 'screen')
+        entry = {'source': str(path), 'page': 'p01', 'reason': 'full_page_review_required'}
+        report['attention'] += [entry, dict(entry)]
+        task, = review_tasks.project(report)['tasks']
+        self.assertEqual([r['finding'] for r in task['findings']], report['attention'])
+        self.assertEqual(len({r['finding_id'] for r in task['findings']}), len(report['attention']))
+        decisions = [{'id': 'p01-l0001', 'expected_text': self.BODY[:40], 'reason': 'Checked against fixture'}]
+        crop = inspect_source.evidence(path, ids=['p01-l0001'])
+        with self.assertRaises(ValueError):
+            review_tasks.apply_lines(path, decisions, image=Path(crop['image']), revision=task['revision'])
+        page = inspect_source.evidence(path, full_page=True)
+        result = review_tasks.apply_lines(path, decisions, image=Path(page['image']), revision=task['revision'])
+        self.assertEqual(result['completed'], ['p01-l0001'])
+        with self.assertRaisesRegex(ValueError, 'reopen'):
+            review_tasks.apply_lines(path, decisions, image=Path(page['image']), revision=task['revision'])
 
     def test_screen_keeps_short_columns_and_filters_only_eligible_repetition(self):
         raw = 'あいうえおかきくけこ' * 4

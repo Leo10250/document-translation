@@ -2,6 +2,8 @@
 
 Use this stage when the requested source has a gap and a visible reader or a saved capture can supply it. Check text selection or a supported export first. Reuse indexed screenshots before opening the reader. Capture only the requested document in the selected window.
 
+Use `capture_pages.py preflight INDEX` to inspect the outside edges of the original frames. Live capture and OCR also warn about sustained lateral edge contact. Open the original and check for missing text or artwork. Full-bleed art can trigger a warning. For confirmed clipping, record `capture_review` on each affected index page with `status: clipped`, the original `image_sha256` and a `reason`. The OCR runner leaves those pages unresolved. Recapture in a verified wider reader region, save a new index with reviewed crop coordinates, and rerun the affected pages. Recheck any decisions tied to the old image.
+
 ## Capture a whole ebook in Brave
 
 On Windows, use `counter` when the reader exposes one standalone `current/total` text element in its accessibility tree. The script reads it directly through Windows UI Automation. It handles the cover, single pages, illustrations, spreads and unnumbered end matter in one pass. Install the dependencies once in the Python environment used for capture.
