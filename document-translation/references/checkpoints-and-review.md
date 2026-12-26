@@ -10,6 +10,8 @@ On resume, reopen the saved work files and validate the accepted prefix. Reconci
 
 Preserve an existing project's validated contract when resuming it. Confirm its scope and next anchor, run the project's validator, and continue with its existing format and build tools. The optional manifest below is for new projects and deliberate migrations. If migrating, compare source order, reviewed text, and figure placement against a known-good export before switching.
 
+For routine checks of the portable manifest, run `python -B <skill-dir>/scripts/validate.py MANIFEST --summary`. It runs full validation and shows progress, the first uncovered reference, counts and first findings. Check `first_uncovered_source` even when `next_unit` is empty. Omit `--summary` to save the full report locally and query relevant issues by unit or source. Use `--require-complete` for a finished book.
+
 ## Prepare and validate numbered prose
 
 For an image-backed batch, assemble consecutive original-resolution logical pages and their ordered current source-map passages with stable IDs and dispositions. Include structural issues, [screen warnings](ingest-and-ocr.md#targeted-evidence-and-persistent-review), and figure candidates. Supply the chapter, exact start anchor and tentative end anchor, relevant glossary entries, a short adjacent excerpt of accepted Japanese and Chinese, and any continuity decisions that bear on the passage.
@@ -19,11 +21,13 @@ Start around four to five pages for chapters of any length. Shorten the batch fo
 Prepare the acceptance ledger after applying source decisions. Supply current source maps or accessible UTF-8 source files in verified reading order. Resolve source-map paths from an OCR report relative to that report. The helper also recognizes a normalized TXT projection's adjacent source-map JSON. Ordinary `prepare` checks the selected source references and their review status. Screen warnings guide inspection during translation.
 
 ```text
-python -B <skill-dir>/scripts/translation_batch.py prepare <ledger.json> --unit ch01b01 <first-source-map.json> <second-source-map.json>
+python -B <skill-dir>/scripts/translation_batch.py prepare <ledger.json> --unit ch01b01 --compact <first-source-map.json> <second-source-map.json>
 python -B <skill-dir>/scripts/translation_batch.py commit <ledger.json> <translation.txt> <reviewed-batch.json>
 ```
 
-Use `--first-block` for the start position in the first supplied file and `--last-block` for the end in the last. Resolve those positions after source changes. Reconcile the draft with the ledger's current passage ranges, text, revisions and order. Revisit Chinese affected by changes in meaning or context before copying the exact `!batch` line. Keep the ledger with the project. Stable page/line IDs identify source evidence. Numbered aliases belong to the current ledger. List aliases in order on their own lines, use a range for a merge and separate target paragraphs with a blank line. Use `!skip <reason>` for a verified artifact such as a running header.
+`--compact` prints each filename and starting block once, retaining every alias, passage and boundary warning. Keep the full ledger on disk. Use `--first-block` and `--last-block` to bound the first and last files. Resolve positions after corrections. Check the draft against current ranges, text, revisions and order. Revisit changes in meaning or context before copying the exact `!batch` line.
+
+Stable page/line IDs identify evidence. Aliases belong to this ledger. List aliases in order on their own lines. Use a range for a merge, blank lines between target paragraphs and `!skip <reason>` for a verified artifact such as a running header.
 
 ```text
 !batch <copy the value from prepare>
@@ -152,7 +156,13 @@ Prepare each batch from the in-scope files. A bound inventory counts every parag
 
 ## Review language and layout
 
-Preserve meaning, chronology, register, point of view, ambiguity, and the author's intentional breaks. Adapt phrasing and paragraphing for the requested Chinese convention while preserving every proposition. For screenshot-backed translation, complete the [source-first fidelity review](fidelity-review.md) and publish the reviewed checkpoint before delivery. Verify source locators, batch joins, and artwork anchors. For accessible text without screenshots, check the Chinese against the Japanese text. Report verified scope, unresolved source issues and delivery status.
+Draft fiction as connected Chinese. In vertical Japanese follow each column down, then left in the verified page order. Check ruby that changes a name, voice or double meaning. Read through column and page breaks to the end of the action or exchange. Merge adjacent aliases as needed. Preserve paragraph beats and speaker turns.
+
+- 先听叙述者的口气。贴着人物写时，跟着他的耳目走。长定语可拆成动作，句子落在最要紧的字眼上。如「雨がやんだことに、ようやく気づいた」可写「这才发觉，雨停了。」主语明白时可省，换人时要清楚。
+- 对话接着上一句写。让称呼、措辞和停顿带出亲疏、试探和改口。冷幽默留给读者自己会意，话没说完就停在那儿。
+- 连起来读，拗口处换句法。保住轻重、次数、因果和动作的结果。原文没交代谁先动手、究竟有几个，就留些余地。分清「按理该」和「确实如此」，别添解释、比喻或情绪。
+
+Preserve meaning, chronology, viewpoint, register and reveal timing in the requested Chinese convention. For documents follow the source's function and structure. Check accessible text against the Japanese. For screenshots publish the [source-first fidelity review](fidelity-review.md) before delivery. Verify joins, locators and artwork anchors. Report scope, unresolved issues and delivery status.
 
 ## Glossary and punctuation checks
 

@@ -28,7 +28,6 @@ def prepare(files, *, root, unit, first_block=1, last_block=None, screen_cache=N
     maps = []
     source_cache = {}
     seen_refs = {}
-    resolved_paths = {}
     for index, path in enumerate(inputs):
         map_path = path if path.suffix.lower() == ".json" else path.with_suffix(".json")
         document = None
@@ -47,13 +46,15 @@ def prepare(files, *, root, unit, first_block=1, last_block=None, screen_cache=N
         if not 1 <= start <= stop <= len(blocks):
             raise ValueError(f"Source block range {start}-{stop} is invalid in {path.name}")
         location = Path(relative_path(path, root))
+        if document:
+            map_location = relative_path(map_path, root)
         for number in range(start, stop + 1):
             if document:
                 source = document["passages"][number - 1]
-                reference = {"file": relative_path(map_path, root), "passage": source["id"], "revision": source["revision"]}
+                reference = {"file": map_location, "passage": source["id"], "revision": source["revision"]}
             else:
                 reference = {"file": location.as_posix(), "block": number, "revision": digest(blocks[number - 1])}
-            check_unique_reference(reference, root, seen_refs, resolved_paths, f"{path.name} block {number}")
+            check_unique_reference(reference, root, seen_refs, source_cache, f"{path.name} block {number}")
             issue = reference_issue(reference, root, source_cache)
             if issue:
                 raise ValueError(f"{path.name} block {number}: {issue}")
@@ -113,12 +114,17 @@ def batch_marker(ledger):
     return f"!batch {digest(ledger)[:16]}"
 
 
-def preview(ledger):
+def preview(ledger, *, compact=False):
     passages = ledger["passages"]
     lines = [batch_marker(ledger)]
     for number, passage in enumerate(passages, 1):
-        location = f'{passage["file"]}, block {passage["block"]}'
-        lines.extend(["", f"[{alias(number)}] {location}", passage["text"]])
+        if compact:
+            if number == 1 or passage['file'] != passages[number - 2]['file']:
+                lines.append(f'\n@ {passage["file"]} from block {passage["block"]}')
+            lines.append(f'[{alias(number)}] {passage["text"]}')
+        else:
+            location = f'{passage["file"]}, block {passage["block"]}'
+            lines.extend(["", f"[{alias(number)}] {location}", passage["text"]])
         if (number < len(passages) and passage["file"] != passages[number]["file"]
                 and passage["text"][-1] not in TERMINAL):
             lines.append("(Check whether this continues into the next source file.)")
@@ -166,13 +172,13 @@ def checked_batch(ledger, response, *, root=None):
     if len(set(locations)) != len(locations):
         raise ValueError("Duplicate source locations in ledger")
     cache = {}
-    seen_refs, resolved_paths = {}, {}
+    seen_refs = {}
     for passage in passages:
         if "source_ref" in passage:
             if root is None:
                 raise ValueError("Pass the ledger directory as root to validate current source revisions")
             location = f"{passage['file']} block {passage['block']}"
-            check_unique_reference(passage["source_ref"], root, seen_refs, resolved_paths, location)
+            check_unique_reference(passage["source_ref"], root, seen_refs, cache, location)
             issue = reference_issue(passage["source_ref"], root, cache)
             if issue:
                 raise ValueError(f"Stale pending batch at {passage['file']} block {passage['block']}: {issue}")
@@ -232,16 +238,17 @@ def checked_batch(ledger, response, *, root=None):
 
 
 def rebase_batch(batch, old_root, new_root):
+    paths = {}
     for unit in batch["units"]:
         for block in unit["blocks"]:
             if "source_refs" in block:
-                block["source_refs"] = rebase_references(block["source_refs"], old_root, new_root)
+                block["source_refs"] = rebase_references(block["source_refs"], old_root, new_root, paths=paths)
     for group in batch["coverage"]["groups"]:
         if "source_refs" in group:
-            group["source_refs"] = rebase_references(group["source_refs"], old_root, new_root)
+            group["source_refs"] = rebase_references(group["source_refs"], old_root, new_root, paths=paths)
     for location in batch["coverage"]["locations"]:
         if "source_ref" in location:
-            location["source_ref"] = rebase_references([location["source_ref"]], old_root, new_root)[0]
+            location["source_ref"] = rebase_references([location["source_ref"]], old_root, new_root, paths=paths)[0]
     return batch
 
 
@@ -261,6 +268,7 @@ def main():
     prep.add_argument("--unit", required=True, help="Stable text unit ID from the project inventory")
     prep.add_argument("--first-block", type=positive_int, default=1)
     prep.add_argument("--last-block", type=positive_int)
+    prep.add_argument("--compact", action="store_true", help="Show the locator once per source file")
     prep.add_argument("--screen-cache", type=Path, help="Require cleared screening for image-backed source maps")
     prep.add_argument("--screen-policy", choices=("legacy", "conservative"), default="legacy")
     prep.add_argument("files", nargs="+", type=Path, help="UTF-8 text files in their verified reading order")
@@ -279,14 +287,14 @@ def main():
                              screen_policy=args.screen_policy)
             save_once(ledger_path, ledger)
             sys.stdout.reconfigure(encoding="utf-8")
-            print(preview(ledger))
+            print(preview(ledger, compact=args.compact))
         else:
             output = args.output.resolve()
             if output in {ledger_path, args.translation.resolve()}:
                 raise ValueError("The batch output is also an input file")
             ledger = read_json(ledger_path)
-            sources = {(ledger_path.parent / passage["source_ref"]["file"]).resolve()
-                       for passage in ledger["passages"] if "source_ref" in passage}
+            names = {p["source_ref"]["file"] for p in ledger["passages"] if "source_ref" in p}
+            sources = {(ledger_path.parent / name).resolve() for name in names}
             if output in sources:
                 raise ValueError("The batch output is also a source file")
             batch = checked_batch(ledger, args.translation.read_text(encoding="utf-8-sig"), root=ledger_path.parent)

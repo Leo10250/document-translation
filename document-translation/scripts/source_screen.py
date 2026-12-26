@@ -1,4 +1,4 @@
-"""Screen regular vertical body text before translation, without changing the OCR."""
+"""Screen body text before translation without changing the OCR."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 import re
 from statistics import median
+from unicodedata import east_asian_width
 
 from PIL import Image
 
@@ -19,7 +20,9 @@ from source_text import check_evidence, contains
 RECIPE = "vertical-pitch4-repeat5-gap12-run6-split5-v1"
 REPETITION = re.compile(r"(.{5,}).{0,12}\1|(.)\2{5,}")
 POLICIES = ("legacy", "conservative")
-CONSERVATIVE_VERSION = "repeat-exact-quote-aspect20-v2"
+CONSERVATIVE_SPLIT_VERSION = "repeat-exact-quote-aspect20-v2"
+CONSERVATIVE_VERSION = "repeat-exact-quote-aspect20-sparse-v3"
+NAME_RUN = re.compile(r"[ァ-ヺー\u3400-\u9fff々]{3,}")
 
 
 def geometry(bounds, box):
@@ -110,6 +113,55 @@ def layout_limits(doc, lines):
     return reasons
 
 
+def short_rows(lines, bounds):
+    """Advisory only. Use current Japanese so a repair can retire a hint on a cache hit."""
+    rows = []
+    for line in lines:
+        size = geometry(bounds, line['bbox'])
+        text = line['text'].strip()
+        if (line['type'] != '本文' or not size or size[0] <= 3 * size[1] or not text
+                or sum(east_asian_width(c) in ('F', 'W', 'A') for c in text) < .8 * len(text)):
+            continue
+        rows.append((line['id'], size[0], size[1], len(text)))
+    samples = [(width / count, height) for _, width, height, count in rows if count >= 20]
+    if len(samples) < 3:
+        return []
+    pitch = median(p for p, _ in samples)
+    body = median(h for _, h in samples)
+    return [key for key, width, height, count in rows
+            if abs(height - body) <= body / 4 and width / pitch - count >= 4]
+
+
+def sparse_column(line, bounds):
+    """Catch near-empty vertical readings even without a reliable body pitch."""
+    if line['type'] not in ('本文', 'タイトル本文') or len(normalized(line['raw_text'])) > 2:
+        return False
+    size = geometry(bounds, line['bbox'])
+    return bool(size and size[1] >= 5 * size[0])
+
+
+def name_hints(lines, names):
+    """Group one-character variants of selected names in current page order."""
+    pieces = []
+    ids = []
+    for line in lines:
+        if line["status"] != "excluded":
+            text = normalized(line["text"])
+            pieces.append(text)
+            ids.extend([line["id"]] * len(text))
+    hints = {}
+    for match in NAME_RUN.finditer("".join(pieces)):
+        reading = match.group()
+        if reading in names:
+            continue
+        close = [name for name in names if len(name) == len(reading)
+                 and sum(a != b for a, b in zip(name, reading)) == 1]
+        if len(close) == 1:
+            hints.setdefault((reading, close[0]), []).extend(ids[match.start():match.end()])
+    return [{"reading": reading, "name": name, "lines": list(dict.fromkeys(locations))}
+            for (reading, name), locations in hints.items()]
+
+
 def verified_layout(path, doc, lines):
     if lines:
         return all(verified_line(path, doc, line, full_page=True) for line in lines)
@@ -160,7 +212,7 @@ def verified_split(cache, doc, line, guess):
         return False
 
 
-def screen(paths, cache, *, cached_only=False, policy="legacy"):
+def screen(paths, cache, *, cached_only=False, policy="legacy", watch_names=()):
     if policy not in POLICIES:
         raise ValueError(f"Unknown screening policy: {policy}")
     conservative = policy == "conservative"
@@ -171,6 +223,11 @@ def screen(paths, cache, *, cached_only=False, policy="legacy"):
     report = {"review": [], "attention": [], "full_page_review_reused": [], "summary": {
         "pages": len(paths), "cached_pages": 0, "initial_candidates": 0, "split_results": 0}}
     summary = report["summary"]
+    names = set(watch_names)
+    if names:
+        if not all(NAME_RUN.fullmatch(name) for name in names):
+            raise ValueError("Watch names of at least three katakana or kanji characters")
+        report["name_hints"] = []
     if conservative:
         report["deferred"] = []
         summary["policy"] = CONSERVATIVE_VERSION
@@ -189,7 +246,7 @@ def screen(paths, cache, *, cached_only=False, policy="legacy"):
             parts = [RECIPE, SPLIT_RECIPE, where["page"], doc["raw_key"], bounds, source["pixel_digest"],
                      source["image_sha256"], sorted(raw, key=lambda line: line["id"])]
             if conservative:
-                parts.extend([CONSERVATIVE_VERSION, REPETITION_RECIPE])
+                parts.extend([CONSERVATIVE_SPLIT_VERSION, REPETITION_RECIPE])
             identity = digest(parts)
             record_path = cache / "pages" / f"{where['page']}-{identity}.json"
             result = read_cache(record_path, identity)
@@ -217,6 +274,10 @@ def screen(paths, cache, *, cached_only=False, policy="legacy"):
             if line["status"] == "excluded" and line["detected_status"] == "excluded":
                 continue
             reason = result["signals"].get(key)
+            # This inexpensive check also runs on earlier compatible split caches.
+            if conservative and not reason and sparse_column(line, bounds):
+                reason = 'sparse_column'
+                summary['initial_candidates'] += 1
             if key in doc.get("reviews", {}):
                 if verified_line(path, doc, line):
                     if line["status"] != "excluded":
@@ -273,12 +334,19 @@ def screen(paths, cache, *, cached_only=False, policy="legacy"):
             if reason:
                 report["review"].append(entry)
 
+        if names:
+            report["name_hints"].extend({"page": where["page"], **hint} for hint in name_hints(active, names))
         limits = layout_limits(doc, active)
         if limits:
             if verified_layout(path, doc, active):
                 report["full_page_review_reused"].append({**where, "reasons": limits})
             else:
-                report["attention"].append({**where, "reason": "full_page_review_required", "limits": limits})
+                alert = {**where, "reason": "full_page_review_required", "limits": limits}
+                if "unsupported_body_layout" in limits:
+                    rows = short_rows(active, bounds)
+                    if rows:
+                        alert["short_rows"] = rows
+                report["attention"].append(alert)
         report["attention"].extend({**where, "reason": issue["code"], "detail": issue["detail"]}
                                    for issue in doc["issues"] if issue.get("blocking"))
         summary["split_results"] += len(result["splits"])

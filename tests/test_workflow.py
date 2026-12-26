@@ -129,6 +129,22 @@ class WorkflowTests(unittest.TestCase):
             page = ET.fromstring(book.read("EPUB/section-chapter-1.xhtml"))
             self.assertIn("blank page 6", page.find(f".//{HTML}p[@class='partial-note']").text)
 
+    def test_summary_keeps_a_blocker_after_many_pending_items(self):
+        (self.root / 'source.txt').write_text('未処理。\n\n' * 1000, encoding='utf-8')
+        self.manifest['source_inventory'] = {'text_files': ['source.txt'], 'complete': False}
+        self.write_manifest()
+        full = self.command('validate.py', success=False)
+        short = self.command('validate.py', '--summary', success=False)
+        items = json.loads(full.stdout)['source_scope_issues']
+        summary = json.loads(short.stdout)
+        report = summary['findings']['source_scope_issues']
+        self.assertEqual(report['count'], len(items))
+        self.assertEqual(report['blocking'], sum(item['blocking'] for item in items))
+        self.assertFalse(report['first']['blocking'])
+        self.assertTrue(report['first_blocking']['blocking'])
+        self.assertEqual(summary['first_uncovered_source'][1], 1)
+        self.assertLess(len(short.stdout), len(full.stdout) // 10)
+
     def test_full_rtl_epub_preserves_inline_art_and_reviewed_sequence(self):
         self.accept_second()
         output = self.root / "book.epub"
@@ -231,6 +247,16 @@ class WorkflowTests(unittest.TestCase):
         self.manifest.pop('figures')
         self.manifest['batches'] = sections[:1]
         self.write_manifest()
+        summary = json.loads(self.command('validate.py', '--summary').stdout)
+        self.assertFalse(summary['complete'])
+        self.assertEqual(summary['next_unit']['id'], 'ch2')
+        self.assertEqual(summary['first_uncovered_source'], [str((self.root / 'ch2.txt').resolve()), 1])
+        pending = summary['findings']['source_scope_issues']
+        self.assertEqual((pending['count'], pending['blocking']), (2, 0))
+        self.assertEqual(pending['first']['source'], summary['first_uncovered_source'])
+        self.assertNotIn('source_scope_issues', summary)
+        failure = self.command('validate.py', '--summary', '--require-complete', success=False)
+        self.assertIn('first_uncovered_source', failure.stderr)
         self.command('build_epub.py', self.root / 'preview.epub', '--allow-partial')
         moved = self.root.with_name('Moved')
         shutil.move(self.root, moved)

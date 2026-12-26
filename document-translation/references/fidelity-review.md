@@ -10,16 +10,30 @@ Set `document.fidelity_review_required` to `true` when creating a screenshot-bac
 
 ```text
 python -B <skill-dir>/scripts/fidelity_review.py status project/manifest.json chapter-1
-python -B <skill-dir>/scripts/fidelity_review.py prepare project/manifest.json ch01b01 project/review/ch01b01 --context project/review/context.json
+python -B <skill-dir>/scripts/fidelity_review.py prepare project/manifest.json ch01b01 project/review/ch01b01 --context project/review/context.json --show
 ```
 
-Read `source.json` first. It contains page/crop locators for the original screenshots, ordered OCR columns and current source-linked Japanese. Open each logical page at original resolution. `inspect_source.py show MAP --full-page --output DIR` exports a crop and evidence record when needed. Read all printed passages in scope, including text that has no OCR column. Check adjacent page joins and distinguish headings and artwork from prose. Save concise source-first notes and any OCR uncertainties before opening `draft.json`. Then compare every group to the original meaning. Check omissions, additions, quantities, negation, subject, time, causality, repeated actions, implications, relationships, and voice. Hold a batch with unresolved material. Save visually verified OCR corrections and wholly undetected passages through the [source-review procedure](ingest-and-ocr.md#targeted-evidence-and-persistent-review). Use a fresh numbered ledger to reconcile new or reordered source IDs, then prepare a new packet. If an in-place source correction changes a prepared packet, prepare a fresh directory and recheck the affected passages before staging. Keep the previously inspected evidence and reuse the other decisions.
+`--show` prints the source side. On resume, use `fidelity_review.py show project/review/ch01b01`. It lists page crops, Japanese by group and stable ID, skips and neighboring context. Extra `OCR` rows show changed, excluded or unlinked readings in page order. Keep the full JSON files on disk. Open the source and all original-resolution logical pages in the batch together. Use `inspect_source.py pages MAP ...` to obtain or reuse full-page crops. Check all print in scope including missed lines, joins, headings and artwork. Before opening the draft, note only consequential readings and uncertainties by ID in a few words each. Skip plot summaries.
+
+```text
+python -B <skill-dir>/scripts/fidelity_review.py show project/review/ch01b01 --draft
+```
+
+Compare every numbered Chinese paragraph with the source. Check omissions, additions, quantities, negation, subject, time, causality, repeated actions, implications, relationships and voice. At a vertical page turn, read the last column and the next page's first column together. Check who finishes the sentence and where the quotation ends.
+
+Hold unresolved material. Save verified OCR corrections and wholly undetected passages through the [source-review procedure](ingest-and-ocr.md#targeted-evidence-and-persistent-review). Use a fresh numbered ledger for new or reordered source IDs. After a source change prepare a fresh packet directory and recheck affected passages before staging. Reuse unaffected decisions.
 
 For a manual supplement whose original pages are missing from the automatic packet, pass `--source-page MAP` once per page in reading order. When using this option, supply the complete ordered page set for that batch, including pages already linked by OCR.
 
-Review comprehensively and edit conservatively. Preserve faithful Chinese verbatim, including its atmosphere, cadence, vocabulary, imagery, paragraphing and character voice. Correct a demonstrable source-grounded defect with the smallest natural replacement. Keep implied subjects and uncertainty open when the Japanese does. Revise a larger span only when the source misunderstanding or a significant reading defect requires it. A smoother synonym, more conversational phrasing, shorter sentences or added explanation alone warrants leaving the original in place.
+For fiction, read across group markers as a Chinese reader during this comparison. 意思对了，读来仍费劲的地方也要修。留意层层套叠的定语、生硬搭配、绕口的把字句和对话里的公文腔。让人物直接做出动作。比如「她将视线投向了窗外」可写成「她朝窗外望去」。听一句对白，想想这个人此刻会不会这样说。保留刻意的重复、停顿和没说透的话。
 
-Save a UTF-8 decision object. `checked` copies the packet's `group_order` list and `screenshots` lists every required page ID in packet order. These are records of work actually performed. Use an empty `edits` array when the translation stands. Each edit replaces one exact substring in one existing paragraph. Cite the affected `passages` inside that group by passage ID or `file#block` for a supplement. A single-reference group can omit this list. Omit an entire redundant paragraph by replacing it with an empty string. Use numbered-ledger reconciliation when the edit changes aligned block boundaries.
+对照原句再看一眼。问的还是同一件事吗？原有的条件还在吗？「伸手去够」和「够着了」、「手滑了出去」和「她抽回了手」交代的事不同。别把人物的推断写成定局。
+
+If the user prioritizes speed or requests fidelity alone, limit prose fixes to calques that obscure the action, break character or force a reread. In either case keep faithful, readable Chinese verbatim. Fix the smallest natural span. Check the change against the original for agency, cause, degree, uncertainty and timing. A preferred synonym alone warrants no edit. Do this within the fidelity review.
+
+Save a UTF-8 decision object. Record only work actually performed. List `checked` groups and `screenshots` page IDs in packet order. Use inclusive ranges for consecutive checked groups in one unit, e.g. `["u1:1-8","skip:9","u1:9-15"]`. List skips separately. Stage expands ranges and verifies the exact list before saving the full receipt.
+
+Use an empty `edits` array when the translation stands. Record the exact substring being replaced, its replacement and one short reason per edit. Include `paragraph` for a group with multiple target paragraphs. Cite affected `passages` by ID or `file#block` for a supplement. Omit the list when the group has just one reference. Remove a redundant paragraph by replacing it with an empty string. Use numbered-ledger reconciliation when the edit changes aligned block boundaries.
 
 ```json
 {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from io import BytesIO
 import json
 import math
@@ -11,7 +12,7 @@ import sys
 
 from PIL import Image, ImageOps
 
-from source_files import digest, file_digest, indexed_pages, positive_int, read_json, save_atomic, save_json
+from source_files import digest, file_digest, indexed_pages, pixel_digest, positive_int, read_json, save_atomic, save_json
 from source_text import check_evidence, contains, paragraphs, order_identity, reference_issue, refresh, relative_path, save_source, source_document
 
 
@@ -76,6 +77,18 @@ def evidence(path, *, ids=None, text=None, output=None, context=0, full_page=Fal
     destination = directory / filename
     if destination.resolve() == Path(source["image"]).resolve():
         raise ValueError("Evidence output would overwrite the original capture")
+    if full_page and not full_image and destination.is_file():
+        # Reuse a logical page only with the current pixels, exact crop and line list.
+        # Targeted evidence also carries mutable text and must be regenerated.
+        try:
+            record = check_evidence(document, destination)
+            if (record["bbox"] == bounds and record["lines"] == covered and record["text"] == []
+                    and record["image"] == str(destination.resolve())):
+                with Image.open(destination) as cached:
+                    if cached.mode == "RGB" and pixel_digest(cached) == source["pixel_digest"]:
+                        return record
+        except (OSError, KeyError, ValueError, TypeError):
+            pass
     with Image.open(source["image"]) as image:
         original = ImageOps.exif_transpose(image).convert("RGB")
     buffer = BytesIO()
@@ -286,6 +299,38 @@ def status(path):
     return {"pages": pages, "processing_failures": [row for row in value.get("pages", []) if row.get("status") in ("failed", "pending", "stale")]}
 
 
+def status_summary(report):
+    """Keep counts and a first locator per problem without repeating clean pages."""
+    coverage, figures, issues = Counter(), Counter(), Counter()
+    pending = {}
+
+    def record(key, item):
+        entry = pending.setdefault(key, {"count": 0, "first": item})
+        entry["count"] += 1
+
+    for row in report["processing_failures"]:
+        record(row["status"], {key: row[key] for key in ("id", "detail") if key in row})
+    for page in report["pages"]:
+        if "error" in page:
+            record("unavailable", page)
+            continue
+        coverage.update(page["coverage"])
+        for line in page["review"]:
+            record("lines", {"page": page["id"], **line})
+        for key in page["stale_reviews"]:
+            record("stale_reviews", {"page": page["id"], "id": key})
+        for issue in page["issues"]:
+            issues[issue["code"]] += 1
+            if issue.get("blocking"):
+                record("blocking_issues", {"page": page["id"], **issue})
+        for figure in page["figures"]:
+            figures[figure["status"]] += 1
+            if figure["status"] not in ("accepted", "rejected"):
+                record("figures", {"page": page["id"], **figure})
+    return {"maps": len(report["pages"]), "coverage": coverage, "figures": figures,
+            "issues": issues, "pending": pending}
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -300,13 +345,19 @@ def main():
     show.add_argument("--full-image", action="store_true")
     show.add_argument("--context", type=int, default=0)
     show.add_argument("--output", type=Path)
+    pages = commands.add_parser("pages", help="Prepare full-resolution logical pages in supplied reading order")
+    pages.add_argument("sources", type=Path, nargs="+")
+    pages.add_argument("--output", type=Path, help="Evidence directory, default beside each source map")
     check = commands.add_parser("status")
     check.add_argument("source", type=Path)
+    check.add_argument("--summary", action="store_true", help="Show totals and first open items across all maps")
     screening = commands.add_parser("screen", help="Find source regions to verify before translating")
     screening.add_argument("sources", type=Path, nargs="+")
     screening.add_argument("--cache", type=Path, required=True, help="Project-owned screening cache directory")
     screening.add_argument("--check", action="store_true", help="Check cached results and reviews without OCR")
     screening.add_argument("--policy", choices=("legacy", "conservative"), default="legacy")
+    screening.add_argument("--watch-name", action="append", default=[],
+                           help="Suggest one-character OCR variants of a recurring Japanese name (repeatable)")
     screening.add_argument("--tasks", action="store_true", help="Include a grouped review plan")
     screening.add_argument("--candidates", type=Path, help="Include verified short-column suggestions in tasks")
     screening.add_argument("--frames", type=Path, help="Link physical edge warnings from capture preflight")
@@ -383,7 +434,8 @@ def main():
         if args.command == "screen":
             from source_screen import screen
 
-            result = screen(args.sources, args.cache, cached_only=args.check, policy=args.policy)
+            result = screen(args.sources, args.cache, cached_only=args.check, policy=args.policy,
+                            watch_names=args.watch_name)
             if args.tasks:
                 from review_tasks import project
 
@@ -392,6 +444,13 @@ def main():
                                             if args.frames else ())
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return int(args.check and not result["summary"]["ready"])
+        if args.command == "pages":
+            images = []
+            for path in args.sources:
+                record = evidence(path.resolve(), full_page=True, output=args.output)
+                images.append({"page": record["page_id"], "image": record["image"]})
+            print(json.dumps(images, ensure_ascii=False))
+            return 0
         source = args.source.resolve()
         if args.command == "show":
             if args.context < 0:
@@ -443,6 +502,8 @@ def main():
             result = contact_sheets(source, args.output, columns=args.columns)
         else:
             result = status(source)
+            if args.summary:
+                result = status_summary(result)
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
         parser.exit(1, f"Source inspection failed: {exc}\n")

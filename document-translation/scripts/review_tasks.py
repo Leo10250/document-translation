@@ -3,12 +3,12 @@ from collections import Counter, defaultdict, deque
 from pathlib import Path
 
 from inspect_source import checked_source, review_lines
-from recognition_candidate import SHORT_RECIPE, verify
+from recognition_candidate import COLUMN_RECIPES, SHORT_RECIPE, verify
 from source_files import digest, file_digest, read_json
 from source_text import check_evidence
 
 
-COLUMN_SIGNALS = {"short_column", "repetition"}
+COLUMN_SIGNALS = {"short_column", "sparse_column", "repetition"}
 
 
 def candidate_index(directory):
@@ -17,7 +17,7 @@ def candidate_index(directory):
         try:
             record = read_json(path)
             identity = record["input"]
-            if identity["recipe"] == SHORT_RECIPE:
+            if identity["recipe"] in COLUMN_RECIPES:
                 indexed[(identity["page"], identity["line"])].append(record)
         except (OSError, ValueError, TypeError, KeyError):
             continue

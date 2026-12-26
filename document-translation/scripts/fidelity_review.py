@@ -6,11 +6,13 @@ import argparse
 import json
 import math
 from pathlib import Path
+import re
+import sys
 
 from review_checks import (PACKET_VERSION, payload, read_packet, review_groups, skipped_groups,
                            text_blocks, verify_coverage, verify_reviewed_sources)
-from source_files import digest, file_digest, read_json, save_atomic
-from source_text import paragraphs, reference_issue, source_document
+from source_files import ID, digest, file_digest, read_json, save_atomic
+from source_text import paragraphs, reference_issue, reference_path, source_document
 from translation_batch import save_once
 from validate import (batch_source_issues, project_path, read_project, review_image_issue,
                       verify_review_receipt)
@@ -67,14 +69,16 @@ def prepare(manifest, batch, directory, *, context=None, source_pages=()):
         include_page(project_path(root, file.resolve().relative_to(root).as_posix()))
     linked_transcripts = {}
     binding = manifest_data.get('source_inventory', {})
-    for name in binding.get('maps', []) if binding.get('supplements') else ():
+    groups = review_groups(baseline)
+    needs_transcripts = binding.get('supplements') and any(
+        'passage' not in ref for group in groups.values() for ref in group.get('source_refs', []))
+    for name in binding.get('maps', []) if needs_transcripts else ():
         map_path = project_path(root, name)
         review = read_json(map_path).get('page_review', {})
         if review.get('supplement'):
             transcript = (map_path.parent / review['supplement']).resolve()
             linked_transcripts.setdefault(transcript, []).append(map_path)
-    sources = {}
-    groups = review_groups(baseline)
+    sources, files = {}, {}
     order = {digest(row['source_ref']): i for i, row in enumerate(baseline.get('coverage', {}).get('locations', []))
              if 'source_ref' in row}
     ordered_groups = sorted(groups, key=lambda key: min(
@@ -86,7 +90,10 @@ def prepare(manifest, batch, directory, *, context=None, source_pages=()):
             raise ValueError(f'{key} needs complete stable source references')
         sources[key] = []
         for ref in refs:
-            file = project_path(root, (path.parent / ref['file']).resolve().relative_to(root).as_posix())
+            resolved = reference_path(ref, path.parent, cache)
+            if resolved not in files:
+                files[resolved] = project_path(root, resolved.relative_to(root).as_posix())
+            file = files[resolved]
             if file not in dependencies:
                 dependencies[file] = file_digest(file)
             if 'passage' in ref:
@@ -140,6 +147,70 @@ def prepare(manifest, batch, directory, *, context=None, source_pages=()):
     return packet['id']
 
 
+def read_draft(directory, packet):
+    try:
+        draft = read_json(directory / 'draft.json')
+    except (OSError, ValueError) as exc:
+        raise ValueError(f'{packet["batch"]}: Cannot read the prepared draft. Prepare a fresh packet.') from exc
+    if draft.get('id') != packet['id'] or digest(payload(draft)) != packet.get('draft_digest'):
+        raise ValueError(f'{packet["batch"]}: Prepared draft changed. Prepare a fresh packet and review it again.')
+    return draft
+
+
+def locator(ref):
+    return ref.get('passage') or f'{ref["file"]}#{ref["block"]}'
+
+
+def preview(directory, *, draft=False):
+    """Render one side only. Keep full hashes and duplicate readings in the packet."""
+    packet = read_packet(directory / 'source.json')
+    side = read_draft(directory, packet) if draft else packet
+    lines = [f'{packet["batch"]} {packet["section"]} {packet["title"]}', f'packet {packet["id"]}']
+    for key in ('context', 'neighbors'):
+        if side.get(key):
+            lines.append(f'{key} {json.dumps(side[key], ensure_ascii=False)}')
+    if draft:
+        for group in packet['group_order']:
+            if group in packet['skip_reasons']:
+                continue
+            paragraphs = side['targets'][group]
+            for number, text in enumerate(paragraphs, 1):
+                label = group if len(paragraphs) == 1 else f'{group} ¶{number}'
+                lines.append(f'[{label}] {text}')
+        return '\n'.join(lines)
+
+    current = {locator(row['ref']): row['text'] for rows in packet['sources'].values() for row in rows}
+    for page in packet['pages']:
+        lines.append(f'@ {page["id"]} {page["image"]} crop {page["crop_box"]} map {page["map"]}')
+        for number, line in enumerate(page['raw'], 1):
+            key = line['id']
+            if line['status'] != 'included' or key not in current or current[key] != line['raw_text']:
+                lines.append(f'OCR #{number} {key} {line["status"]} {line["raw_text"]}')
+    for group in packet['group_order']:
+        reason = packet['skip_reasons'].get(group)
+        lines.append(f'[{group}]' + (f' skipped: {reason}' if reason else ''))
+        for row in packet['sources'][group]:
+            lines.append(f'{locator(row["ref"])} {row["text"]}')
+    return '\n'.join(lines)
+
+
+def expand_checked(checked, limit):
+    """Allow explicit consecutive IDs within one unit. Never infer work from the packet."""
+    if not isinstance(checked, list) or not all(isinstance(key, str) for key in checked):
+        raise ValueError('Confirm every packet group and screenshot in reading order')
+    result = []
+    for key in checked:
+        match = re.fullmatch(rf'({ID.pattern}):([1-9][0-9]*)-([1-9][0-9]*)', key)
+        if not match:
+            result.append(key)
+            continue
+        unit, start, stop = match[1], int(match[2]), int(match[3])
+        if unit == 'skip' or stop <= start or stop - start + 1 > limit - len(result):
+            raise ValueError('Invalid checked range. List skips and nonconsecutive groups separately.')
+        result.extend(f'{unit}:{i}' for i in range(start, stop + 1))
+    return result
+
+
 def metrics(value):
     names = ('cached_input_tokens', 'uncached_input_tokens', 'output_tokens', 'reasoning_tokens',
              'model_calls', 'screenshot_reads', 'elapsed_seconds', 'model', 'reasoning_effort')
@@ -173,13 +244,9 @@ def stage(manifest, directory, decision):
     for name, sha in packet['dependencies'].items():
         if file_digest(project_path(root, name)) != sha:
             raise ValueError(f'{name} changed. Prepare a fresh packet and review affected passages.')
+    decision = {**decision, 'checked': expand_checked(decision.get('checked'), len(packet['group_order']))}
     verify_coverage(packet, decision)
-    try:
-        draft = read_json(directory / 'draft.json')
-    except (OSError, ValueError) as exc:
-        raise ValueError(f'{packet["batch"]}: Cannot read the prepared draft. Prepare a fresh packet.') from exc
-    if draft.get('id') != packet['id'] or digest(payload(draft)) != packet.get('draft_digest'):
-        raise ValueError(f'{packet["batch"]}: Prepared draft changed. Prepare a fresh packet and review it again.')
+    draft = read_draft(directory, packet)
     if decision.get('unresolved') != []:
         raise ValueError('Resolve the review issues before staging')
     path = project_path(root, packet['accepted'])
@@ -192,7 +259,8 @@ def stage(manifest, directory, decision):
     records = []
     for edit in decision.get('edits', []):
         block = blocks[edit['block']]
-        paragraph, before, after, reason = (edit[k] for k in ('paragraph', 'before', 'after', 'reason'))
+        paragraph = edit.get('paragraph', 1 if len(block['target']) == 1 else None)
+        before, after, reason = (edit[k] for k in ('before', 'after', 'reason'))
         if (type(paragraph) is not int or not 1 <= paragraph <= len(block['target'])
                 or not all(isinstance(s, str) for s in (before, after, reason)) or not reason.strip()
                 or not before.strip() or before == after):
@@ -201,13 +269,13 @@ def stage(manifest, directory, decision):
         if before not in target or target.find(before) != target.rfind(before):
             raise ValueError(f'{edit["block"]} paragraph {paragraph}: edit must match exactly once')
         refs = [row['ref'] for row in packet['sources'][edit['block']]]
-        by_locator = {ref.get('passage') or f'{ref["file"]}#{ref["block"]}': ref for ref in refs}
+        by_locator = {locator(ref): ref for ref in refs}
         locators = edit.get('passages', list(by_locator) if len(refs) == 1 else [])
         if (not isinstance(locators, list) or not locators or len(locators) != len(set(locators))
                 or not set(locators) <= set(by_locator)):
             raise ValueError(f'{edit["block"]}: cite the affected source passages within this block')
         block['target'][paragraph - 1] = target.replace(before, after, 1)
-        records.append({**edit, 'source_refs': [by_locator[locator] for locator in locators]})
+        records.append({**edit, 'paragraph': paragraph, 'source_refs': [by_locator[locator] for locator in locators]})
     for key in {edit['block'] for edit in records}:
         block = blocks[key]
         block['target'] = [p for p in block['target'] if p.strip()]
@@ -327,7 +395,7 @@ def publish(manifest, output, directories):
         full_inventory = project.document['inventory_complete'] and project.reviewed == len(project.units)
         if (project.source_issues or any(i['blocking'] for i in project.scope_issues)
                 or (full_inventory and project.scope_issues)):
-            raise ValueError(f'Cannot publish review: {project.checkpoint()}')
+            raise ValueError(f'Cannot publish review: {project.checkpoint(summary=True)}')
         blockers = [issue for issue in project.editorial_issues if issue["blocking"]]
         introduced = [issue for issue in blockers if digest(issue) not in previous_editorial]
         if introduced:
@@ -348,6 +416,9 @@ def publish(manifest, output, directories):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
+    show = commands.add_parser('show', help='Read the source first, then the draft in a separate call')
+    show.add_argument('packet', type=Path)
+    show.add_argument('--draft', action='store_true', help='Show numbered Chinese paragraphs only after source review')
     for command in ('prepare', 'stage', 'publish', 'status'):
         sub = commands.add_parser(command)
         sub.add_argument('manifest', type=lambda value: Path(value).resolve())
@@ -355,6 +426,7 @@ def main():
             if command == 'prepare':
                 sub.add_argument('batch')
                 sub.add_argument('--context', type=Path)
+                sub.add_argument('--show', action='store_true', help='Print the compact source side immediately')
                 sub.add_argument('--source-page', type=Path, action='append', default=[],
                                  help='Supply the complete ordered map list when a supplement adds a page')
             sub.add_argument('packet', type=lambda value: Path(value).resolve())
@@ -368,11 +440,19 @@ def main():
             sub.add_argument('--from-batch')
     args = parser.parse_args()
     try:
+        if args.command == 'show':
+            sys.stdout.reconfigure(encoding='utf-8')
+            print(preview(args.packet, draft=args.draft))
+            return
         if args.command == 'prepare':
             args.packet.relative_to(args.manifest.parent)
             context = read_json(args.context) if args.context else None
             result = {'packet': prepare(args.manifest, args.batch, args.packet, context=context,
                                         source_pages=args.source_page)}
+            if args.show:
+                sys.stdout.reconfigure(encoding='utf-8')
+                print(preview(args.packet))
+                return
         elif args.command == 'stage':
             args.packet.relative_to(args.manifest.parent)
             receipt = stage(args.manifest, args.packet, read_json(args.decision))

@@ -41,7 +41,10 @@ def batch_reference_order(data, rendered_groups, resolve):
     return order
 
 
-def audit(binding, root, batches, figures):
+def audit(binding, root, batches, figures, *, source_cache=None):
+    # Only reuse reads from this read_project call. Inventory expectations are
+    # still checked independently against the index, even for shared captures.
+    cache = {} if source_cache is None else source_cache
     issues, expected, expected_text, accepted_order = [], [], {}, []
 
     def issue(reason, *, blocking=True, **locator):
@@ -71,7 +74,7 @@ def audit(binding, root, batches, figures):
     documents = {}
     for name in maps:
         path = local(name)
-        doc = source_document(path)
+        doc = cache.get(('map', path)) or source_document(path)
         if doc['page_id'] in documents:
             issue('Duplicate source map', page=doc['page_id'])
         documents[doc['page_id']] = (path, doc)
@@ -85,8 +88,10 @@ def audit(binding, root, batches, figures):
             issue('Indexed capture has confirmed clipping', page=page.id, detail=page.capture_blocker)
         if page.expected_image_sha256 or page.legacy_pixel_prefix or page.id in documents:
             if page.image not in image_hashes:
-                image_hashes[page.image] = (page_image(page)[1]["image_sha256"]
-                                           if page.legacy_pixel_prefix else file_digest(page.image))
+                if page.legacy_pixel_prefix:
+                    image_hashes[page.image] = page_image(page)[1]["image_sha256"]
+                else:
+                    image_hashes[page.image] = cache.get(('image', page.image)) or file_digest(page.image)
             verify_capture_hash(page, image_hashes[page.image])
         if page.id not in documents:
             issue('Missing source map for indexed page', blocking=False, page=page.id)
@@ -121,17 +126,18 @@ def audit(binding, root, batches, figures):
             issue('Duplicate source text file', source=str(path))
             continue
         seen_text_files.add(path)
-        blocks = paragraphs(path.read_text(encoding='utf-8-sig'))
+        blocks = cache.get(('text', path))
+        if blocks is None:
+            blocks = paragraphs(path.read_text(encoding='utf-8-sig'))
         if not blocks:
             issue('Source text file has no paragraphs', source=str(path))
         for number, text in enumerate(blocks, 1):
             key = (str(path), number)
             supplement_keys.append(key)
             expected_text[key] = text
-    resolved_paths = {}
     for batch_path, data in batches:
         def resolve(ref):
-            return reference_identity(ref, batch_path.parent, resolved_paths)
+            return reference_identity(ref, batch_path.parent, cache)
 
         rendered_groups = []
         for unit in data['units']:

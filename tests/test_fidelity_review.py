@@ -7,12 +7,14 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'document-translation' / 'scripts'))
 from ndl_fixtures import native
 from test_workflow import PNG
 from build_epub import build
 import fidelity_review as review
+import source_text
 from source_files import file_digest, read_json, save_json
 from source_text import parse_source, raw_outputs, refresh
 from translation_batch import batch_marker, checked_batch, prepare, rebase_batch
@@ -167,9 +169,105 @@ class FidelityReviewTests(unittest.TestCase):
         packet = read_json(path / 'source.json')
         self.assertEqual([page['id'] for page in packet['pages']], [p.stem for p in self.maps])
         self.assertIn(self.image.name, packet['dependencies'])
+        source_view = review.preview(path)
+        self.assertIn('../supplement.txt#1 木が折れた。', source_view)
+        self.assertIn('p00002-l0001', source_view)
+        self.assertIn('柱が割れていた。', source_view)
         decision = {'packet': packet['id'], 'checked': ['u1:1'],
                     'screenshots': [p.stem for p in self.maps], 'unresolved': []}
         self.assertEqual(review.stage(self.manifest, path, decision)['result'], 'reviewed/1.json')
+
+    def test_source_view_stands_alone_and_draft_view_verifies_integrity(self):
+        self.correct_source()
+        path, packet, _ = self.prepare()
+        draft = read_json(path / 'draft.json')
+        (path / 'draft.json').unlink()
+        source = review.preview(path)
+        for item in (packet['id'], self.image.name, str(packet['pages'][0]['crop_box']),
+                     packet['context']['volume'], '柱が割れていた。', '柱が中央から割れていた。'):
+            self.assertIn(item, source)
+        self.assertIn('p00001-l0002 風は静かだった。', source)
+        self.assertEqual(source.count('風は静かだった。'), 1 + packet['neighbors']['after'].count('風は静かだった。'))
+        self.assertNotIn('风声静谧', source)
+        self.assertNotIn('断成了两截', source)
+        self.assertNotIn('revision', source)
+        save_json(path / 'draft.json', draft)
+        target = review.preview(path, draft=True)
+        self.assertIn('[u1:1] 柱子断成了两截。', target)
+        self.assertIn('after', target)
+        self.assertNotIn('柱が', target)
+        draft['targets']['u1:2'][0] = '篡改'
+        save_json(path / 'draft.json', draft)
+        with self.assertRaisesRegex(ValueError, 'Prepared draft changed'):
+            review.preview(path, draft=True)
+        packet['sources']['u1:1'][0]['text'] = '変更'
+        save_json(path / 'source.json', packet)
+        for show_draft in (False, True):
+            with self.assertRaisesRegex(ValueError, 'Prepared source packet changed'):
+                review.preview(path, draft=show_draft)
+
+    def test_compact_cli_preserves_group_order_and_split_paragraphs(self):
+        ledger = prepare([self.maps[0]], root=self.root, unit='u1')
+        response = batch_marker(ledger) + '\n[001]\n!skip Printed header\n[002]\n风声。\n\n静了。'
+        batch = checked_batch(ledger, response, root=self.root)
+        save_json(self.batch_paths[0], rebase_batch(batch, self.root, self.batch_paths[0].parent))
+        path = self.root / 'review' / 'b1'
+        immediate = subprocess.check_output([sys.executable, '-B', review.__file__, 'prepare',
+                                             str(self.manifest), 'b1', str(path), '--show'], encoding='utf-8')
+        command = [sys.executable, '-B', review.__file__, 'show', str(path)]
+        source = subprocess.check_output(command, encoding='utf-8')
+        self.assertEqual(immediate, source)
+        self.assertLess(source.index('[skip:1] skipped: Printed header'), source.index('[u1:1]'))
+        draft = subprocess.check_output(command + ['--draft'], encoding='utf-8')
+        self.assertIn('[u1:1 ¶1] 风声。\n[u1:1 ¶2] 静了。', draft)
+        packet = read_json(path / 'source.json')
+        decision = dict(packet=packet['id'], checked=packet['group_order'], screenshots=[self.maps[0].stem],
+                        unresolved=[], edits=[dict(block='u1:1', before='静了', after='很静', reason='State')])
+        with self.assertRaisesRegex(ValueError, 'paragraph number'):
+            review.stage(self.manifest, path, decision)
+        decision['edits'][0]['paragraph'] = 2
+        self.assertEqual(review.stage(self.manifest, path, decision)['edits'][0]['paragraph'], 2)
+
+    def test_validation_reuses_reads_only_inside_one_snapshot(self):
+        with patch.object(source_text, 'source_document', wraps=source_text.source_document) as read_map, \
+                patch('source_inventory.source_document', side_effect=AssertionError('reopened map')), \
+                patch('source_inventory.file_digest', side_effect=AssertionError('reopened image')):
+            project = read_project(self.manifest)
+            self.assertEqual(project.source_scope, 'complete')
+            self.assertEqual(read_map.call_count, 2)
+        self.correct_source()
+        self.assertTrue(read_project(self.manifest).source_issues)
+        self.image.write_bytes(b'changed')
+        changed = read_project(self.manifest)
+        self.assertTrue(changed.scope_issues)
+        self.assertTrue(any('capture changed' in issue['reason'] for issue in changed.source_issues))
+
+    def test_benchmark_replays_both_checkouts_without_changing_project(self):
+        packets = []
+        for batch in ('b1', 'b2'):
+            path, _, decision = self.prepare(batch)
+            review.stage(self.manifest, path, decision)
+            packets.append(path)
+        review.publish(self.manifest, self.output, packets)
+        ledger = self.root / 'ledger.json'
+        save_json(ledger, prepare(self.maps, root=self.root, unit='measurement'))
+        script = Path(__file__).resolve().parents[1] / 'experiments' / 'benchmark_translation.py'
+
+        def inventory():
+            return {p: file_digest(p) for p in self.root.rglob('*') if p.is_file()}
+
+        before = inventory()
+        data = json.loads(subprocess.check_output([
+            sys.executable, '-B', script, self.output, '--runs', '2', '--baseline', Path(review.__file__).parent,
+            '--ledgers', ledger], cwd=self.root))
+        self.assertEqual(before, inventory())
+        self.assertEqual(data['text_unit'], 'characters')
+        self.assertEqual(data['views']['packets'], 2)
+        self.assertEqual(data['views']['ledgers'], 1)
+        self.assertLess(data['views']['source_view'], data['views']['source_json'])
+        self.assertLess(data['views']['numbered_compact'], data['views']['numbered'])
+        for key in ('current', 'baseline'):
+            self.assertEqual(len(data['validation'][key]['seconds']), 2)
 
     def test_source_refresh_and_minimal_edit_publish_without_mutating_baseline(self):
         original_manifest = self.manifest.read_bytes()
@@ -181,9 +279,11 @@ class FidelityReviewTests(unittest.TestCase):
         self.assertEqual(packet['sources']['u1:1'][0]['text'], '柱が中央から割れていた。')
         self.assertEqual(packet['pages'][0]['raw'][0]['raw_text'], '柱が割れていた。')
         self.assertIn('after', read_json(path / 'draft.json')['neighbors'])
-        decision['edits'] = [{'block': 'u1:1', 'paragraph': 1, 'before': '断成了两截',
+        decision['edits'] = [{'block': 'u1:1', 'before': '断成了两截',
                               'after': '从中段裂开', 'reason': '中央から gives position and no piece count'}]
         receipt = review.stage(self.manifest, path, decision)
+        self.assertEqual(receipt['edits'][0]['paragraph'], 1)
+        self.assertNotIn('paragraph', decision['edits'][0])
         self.assertEqual(review.stage(self.manifest, path, decision), receipt)
         self.assertEqual(len(receipt['source_updates']), 1)
         result = review.publish(self.manifest, self.output, [path])
@@ -201,6 +301,34 @@ class FidelityReviewTests(unittest.TestCase):
         self.assertEqual([b['target'] for b in targets.values()], [['柱子从中段裂开。'], ['风声静谧。']])
         self.assertEqual(read_json(self.output)['batches'][1], read_json(self.manifest)['batches'][1])
         self.assertEqual(review.publish(self.manifest, self.output, [path]), result)
+
+    def test_checked_ranges_are_explicit_and_expand_only_at_stage(self):
+        self.assertEqual(review.expand_checked(['01-a:1-2'], 2), ['01-a:1', '01-a:2'])
+        path, packet, decision = self.prepare()
+        for invalid in (['u1:1-3'], ['u1:1-2', 'u1:2'], ['u1:2-1'], ['u1:2'], ['skip:1-2'],
+                        ['u1:1-9999999999'], ['u1:1-u2:2'], ['u1:01-2'], [None], 'all'):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                review.stage(self.manifest, path, decision | {'checked': invalid})
+            self.assertFalse((path / 'review.json').exists())
+        decision['checked'] = ['u1:1-2']
+        record = review.stage(self.manifest, path, decision)
+        self.assertEqual(record['checked'], packet['group_order'])
+        self.assertEqual(decision['checked'], ['u1:1-2'])
+        # A compact declaration cannot stand in for the expanded audit trail.
+        from review_checks import verify_coverage
+        with self.assertRaisesRegex(ValueError, 'every packet group'):
+            verify_coverage(packet, decision)
+
+    def test_checked_range_cannot_cover_intervening_skip(self):
+        ledger = prepare(self.maps, root=self.root, unit='u1')
+        response = batch_marker(ledger) + '\n[001]\n甲\n[002]\n!skip Header\n[003]\n乙\n[004]\n丙'
+        batch = checked_batch(ledger, response, root=self.root)
+        save_json(self.batch_paths[0], rebase_batch(batch, self.root, self.batch_paths[0].parent))
+        path, packet, decision = self.prepare()
+        with self.assertRaisesRegex(ValueError, 'every packet group'):
+            review.stage(self.manifest, path, decision | {'checked': ['u1:1-3']})
+        decision['checked'] = ['u1:1', 'skip:2', 'u1:2-3']
+        self.assertEqual(review.stage(self.manifest, path, decision)['checked'], packet['group_order'])
 
     def test_unreviewed_stale_and_ambiguous_decisions_do_not_stage(self):
         path, _, decision = self.prepare()

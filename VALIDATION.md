@@ -17,6 +17,90 @@ Coverage includes independent loading checks, pointer clearance, unnumbered iden
 
 The fidelity review regressions exercise draft integrity, exact receipt coverage, atomic publication, resume across illustration and blank batches, and reopening stale source references. The CLI test stages an edit, publishes two batches, builds and verifies an EPUB, then checks that a source correction prevents replacing it.
 
+## Chinese fiction and workflow costs
+
+The December 2026 trial compared the skill with `origin/main` at `946bf0f` on Windows. All 159 regression tests passed. With site packages disabled the runner reported 52 tests, including five skipped image modules. The skill validator also passed.
+
+The main weaknesses were awkward but defensible Chinese surviving review, lost information at column joins, repeated OCR metadata in model input and repeated file reads during validation. Earlier local trials had mixed results from extra polishing and from restarting with fresh context. This revision keeps one integrated draft and one separate source-first review.
+
+### Reading quality
+
+The paired runs covered **40 logical pages in 18 scenes**. Twenty-six pages came from vertical Japanese light novels in three volumes of the same series. Eight more were vertical browser renderings with ruby from two Aozora texts. Six were horizontal screenshots. Each path covered 27,844 Japanese characters in the initial corrected ledgers, 900 source references and 635 aligned groups. Each pair used the same pages, Japanese and glossary. Drafting and review used independent model contexts. Both paths went through numbered coverage, review against the original images, receipt publication, complete validation and EPUB export.
+
+For each panel, the Chinese reader saw the translations with shuffled labels and no Japanese. A separate bilingual reviewer checked for changes in meaning. The pilot and four-page novel scenes also included an alternate review of the same new draft. The first score counts pairwise preferences over main even in a three-way ranking. Another reader compared all 18 pairs with a fresh label assignment.
+
+| Source | Scenes | First reading, new version preferred | Second reading, new version preferred |
+| --- | ---: | ---: | ---: |
+| Vertical novel, short excerpts | 6 | 5 | 5 |
+| Vertical novel, four consecutive pages each | 4 | 4 | 4 |
+| Horizontal pilot | 2 | 1 | 0 |
+| Horizontal web fiction | 4 | 1 | 3 |
+| Vertical Aozora renderings | 2 | — | 1 |
+
+The strongest gains were in sustained action, the timing of interrupted dialogue and lines that carry a second meaning. Horizontal results were mixed. All judgments were model assessments. The two readings used the same model family and translations. They do not establish human preference or a general win across authors.
+
+The initial bilingual panels flagged **no material errors**. Minor concerns, counted once per affected version, were 3 vs 2 (main vs new) in the pilot, 2 vs 2 on web fiction, 2 vs 4 in the four-page novel scenes and 2 vs 5 on the vertical Aozora texts. Some smoother sentences added intention, lost a condition or turned a viewpoint character's inference into fact. The final guide calls out these checks. That last wording change has no independent win rate.
+
+The first abbreviated review saved 97 s across the 16 novel pages but lost to the full review in all four scenes and drew eight minor concerns. A second attempt using brief notes and shorter instructions saved 42 s across the 24 longer vertical pages. The full review won five of six comparisons. The guide retains the fuller literary review and shortens the record of checked groups and substitutions. There is no extra polishing stage.
+
+Sources included [Akutagawa](https://www.aozora.gr.jp/cards/000879/files/92_14545.html), [Miyazawa](https://www.aozora.gr.jp/cards/000081/files/456_15050.html), a [horizontal Aozora page](https://www.aozora.gr.jp/cards/000081/files/43754_17659.html), an authored scene and four [Kakuyomu](https://kakuyomu.jp/works/16818093080984557343/episodes/16818093081139277945) openings. [Bilinovel](https://www.bilinovel.com/novel/1792.html) provided informal register examples only. The scored baseline was the skill on main.
+
+### Measured model usage
+
+One run per variant. These are sums of draft and review worker records. Fresh input excludes cached input. Output includes reasoning. The final column sums worker durations, which can overlap. It excludes coordination, OCR, export, judges and discarded trials, including Aozora review packets opened before the translators finished their revisions. Both Aozora reviews restarted on the frozen final drafts. Prompts evolved between sets. The numbers describe the tested variants rather than a billing or end-to-end latency estimate.
+
+| Set | Version | Fresh input | Cached input | Output | Fresh + output | Worker seconds |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 12-page pilot | main | 134,532 | 1,833,805 | 20,069 | 154,601 | 555 |
+| | full review | 101,506 | 1,234,174 | 26,599 | 128,105 | 658 |
+| 4 horizontal web pages | main | 69,134 | 552,609 | 8,246 | 77,380 | 215 |
+| | full review | 50,983 | 401,096 | 10,289 | 61,272 | 247 |
+| 16 vertical novel pages | main | 163,817 | 1,611,567 | 25,030 | 188,847 | 632 |
+| | full review | 146,202 | 1,481,799 | 35,116 | 181,318 | 840 |
+| 8 vertical Aozora pages | main | 81,044 | 798,346 | 14,938 | 95,982 | 386 |
+| | full review | 67,645 | 691,940 | 14,146 | 81,791 | 366 |
+| All sets | main | 448,527 | 4,796,327 | 68,283 | 516,810 | 1,788 |
+| | full review | 366,336 | 3,809,009 | 86,150 | 452,486 | 2,111 |
+
+Fresh input plus output fell **12.4%** overall. Worker time rose **18.1%**. Draft times were nearly equal at 1,042 and 1,041 seconds. Literary review took longer. On the 16 vertical novel pages alone, fresh plus output fell 4.0% and worker time rose 32.9%.
+
+### OCR and reading order
+
+The OCR comparison used summed character edit distance after NFKC and whitespace removal. NDLOCR-Lite 2.0.0 ran on CPU. Tesseract used `jpn_vert` with page segmentation mode 5 or `jpn` with mode 6. A 40-pixel top margin was removed for Tesseract on the book pages. Existing exclusions were respected in NDLOCR output. Book and horizontal references started from visually corrected OCR, which can favor NDLOCR. The independent Aozora comparison used the text behind the renderings, excluding ruby readings.
+
+| Input | Normalized characters | NDLOCR edits | Tesseract edits |
+| --- | ---: | ---: | ---: |
+| Vertical light novels | 17,731 | 123 | 935 |
+| Vertical Aozora | 5,847 | 51 | 147 |
+| Horizontal | 4,454 | 43 | 96 |
+
+- Two fresh OCR runs on 16 vertical pages from nine spreads agreed on all 361 ordered line IDs, boxes, raw readings and dispositions. Native TXT and XML matched. Manual short-column retries recovered all four selected omissions after whitespace normalization, including one column below the old 20:1 cutoff. The automatic repetition threshold remains unchanged.
+- On 1,034 archived numbered maps, the conservative sparse-column check added three visual checks, all known losses. The rule was selected on those archives. On the eight Aozora pages, four selected names yielded 12 grouped hints covering 21 actual misreadings, two crossing columns. Hints fell to zero after correction with the same cache. Applying approximate matching to a whole glossary also flagged ordinary words, so names are opt-in.
+- The horizontal width check located two omissions and gave one false alarm. Both targeted row retries recovered the missing text. Equal-width substitutions still escaped. Keep the visual check and verify split joins.
+- Five further vertical punctuation and kana corrections were replayed on separate project copies. Old receipts reopened, stale preview builds preserved the existing EPUB, and refreshed receipts retained the already appropriate Chinese. All 19 trial EPUBs passed EPUBCheck. Selected pages were checked in a native reader.
+
+### Local replay
+
+The book replay used a 338-page project with 87 units and 83 published receipts. Validation and cached OCR timings are medians of six fresh interpreter runs per version in alternating order. Strict validation matched the checkpoint digest and input file count. Cached OCR compared all 2,060 non-report files under the OCR directory. Main reordered fields in 15 maps while the new code preserved every byte. In a warm run the report was written once instead of 339 times. Changed rows still checkpoint individually. These timings exclude fresh inference.
+
+| Operation | Main | New |
+| --- | ---: | ---: |
+| Cached OCR, 16 vertical pages | 1.322 s | 0.707 s |
+| Cached OCR, 338 pages | 21.971 s | 8.872 s |
+| Strict validation, 338 pages | 5.598 s | 1.795 s |
+| Prepare four original-size pages, median of four sets | 1.312 s | 0.542 s |
+| Republish 13 receipts and rebuild the book, median of four runs | 17.482 s | 5.808 s |
+
+The publication replay started from the same draft paths in a project copy. Both versions restored the same reviewed manifest and produced byte-identical content in all 27 XHTML members. The complete book still had 41 nonblocking editorial notices and no stale source, scope or fidelity findings.
+
+With `o200k_base`, 85 saved numbered ledgers took 297,713 tokens in the original view and 218,696 with `--compact` (26.5% less). Across 83 receipts, minified source and draft JSON took 1,336,272 tokens compared with 512,909 for the two review views (61.6% less). The full book's OCR status took 40,055 tokens and its summary took 91. These are text payloads. Callers already filtering JSON will see smaller savings.
+
+Replay on a complete project with a trusted baseline checkout. The script reads the supplied project, runs no translation models and reports character counts by default. Add `--tokens` with an available `tiktoken` installation and encoding cache. Keep private paths and inputs local.
+
+```text
+python -B experiments/benchmark_translation.py MANIFEST --baseline BASELINE/document-translation/scripts --runs 6 --ledgers LEDGER1 LEDGER2
+```
+
 ## Integrity implementation verification
 
 The integrity branch was checked on Windows with Python 3.13.5 and Pillow 13.0.0. Each phase ran the full suite and added targeted regression fixtures.

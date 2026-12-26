@@ -85,6 +85,70 @@ class NDLSourceTests(unittest.TestCase):
         fidelity_review.publish(manifest, output, [directory])
         return output
 
+    def test_replay_preserves_packet_dependencies_and_repairs_text_projection(self):
+        self.run_import()
+        ocr_images.batch(self.index, self.output, import_dir=self.imports)
+        path = self.map_path()
+        # A reviewer may have saved the same map with a different field order.
+        path.write_bytes(json.dumps(read_json(path), ensure_ascii=False, sort_keys=True).encode('utf-8'))
+        before = path.read_bytes()
+        projection = path.with_suffix('.txt')
+        plain = projection.read_bytes()
+        projection.write_bytes(b'stale')
+        _, _, manifest = self.project()
+        directory = self.root / 'packet'
+        packet_id = fidelity_review.prepare(manifest, 'b01', directory)
+        with patch.object(ocr_images, 'save_json', wraps=save_json) as reports:
+            result = ocr_images.batch(self.index, self.output, import_dir=self.imports)
+        self.assertEqual(reports.call_count, 1)
+        self.assertEqual(read_json(self.output / 'ocr-results.json')['pages'], result)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(projection.read_bytes(), plain)
+        packet = read_json(directory / 'source.json')
+        receipt = fidelity_review.stage(manifest, directory, dict(
+            packet=packet_id, checked=packet['group_order'], screenshots=['p00012'], unresolved=[], edits=[]))
+        self.assertEqual(receipt['edits'], [])
+        # JSON true and 1 compare equal in Python, but are distinct map values.
+        changed = read_json(path)
+        changed['schema_version'] = True
+        save_json(path, changed)
+        ocr_images.batch(self.index, self.output, import_dir=self.imports)
+        self.assertIs(type(read_json(path)['schema_version']), int)
+
+    def test_source_status_summary_counts_only_current_maps_and_surfaces_failures(self):
+        self.run_import()
+        report = self.output / 'ocr-results.json'
+        command = [sys.executable, '-B', inspect_source.__file__, 'status', str(report), '--summary']
+        clean = json.loads(subprocess.check_output(command))
+        self.assertEqual(clean['maps'], 2)
+        self.assertEqual(clean['coverage']['included'], 4)
+        self.assertEqual(clean['issues'], {'formatting_untrusted': 2})
+        self.assertEqual(clean['pending'], {})
+        # A stale report must not mask changes or replace actual line counts.
+        data = read_json(report)
+        data['pages'][0]['coverage']['included'] = 999
+        data['pages'] += [{'id': 'p14', 'status': 'pending'}, {'id': 'p15', 'status': 'failed', 'detail': 'error'}]
+        save_json(report, data)
+        self.map_path('p00013').unlink()
+        current = json.loads(subprocess.check_output(command))
+        self.assertEqual(current['coverage']['included'], 2)
+        pending = current['pending']
+        self.assertEqual(pending['failed']['first'], {'id': 'p15', 'detail': 'error'})
+        self.assertEqual(pending['pending']['first']['id'], 'p14')
+        self.assertIn('p00013', pending['unavailable']['first']['source'])
+        path = self.map_path()
+        full = inspect_source.status(path)
+        page = full['pages'][0]
+        page['review'] = [{'id': 'a'}, {'id': 'b'}]
+        page['stale_reviews'] = ['missing']
+        page['issues'].append({'code': 'invalid_block', 'blocking': True})
+        page['figures'] = [{'id': 'f1', 'status': 'accepted'}, {'id': 'f2', 'status': 'candidate'}]
+        pending = inspect_source.status_summary(full)['pending']
+        self.assertEqual(pending['lines']['count'], 2)
+        self.assertEqual(pending['stale_reviews']['first']['id'], 'missing')
+        self.assertEqual(pending['blocking_issues']['first']['code'], 'invalid_block')
+        self.assertEqual(pending['figures']['first']['id'], 'f2')
+
     def test_prepare_optionally_enforces_screening_before_writing_a_ledger(self):
         self.run_import()
         source = self.map_path()
@@ -679,6 +743,27 @@ class NDLSourceTests(unittest.TestCase):
         inspect_source.review_line(path, key, image=renewed, reason="Verified new line")
         self.assertFalse(source_document(path)["stale_reviews"])
 
+    def test_pages_cli_returns_ordered_verified_images_and_repairs_stale_crops(self):
+        self.run_import()
+        paths = [self.map_path(page) for page in ('p00013', 'p00012')]
+        command = [sys.executable, '-B', inspect_source.__file__, 'pages', *map(str, paths)]
+        result = json.loads(subprocess.check_output(command, encoding='utf-8'))
+        self.assertEqual([r['page'] for r in result], [p.stem for p in paths])
+        image = Path(result[0]['image'])
+        original = image.read_bytes()
+        with patch.object(inspect_source, 'save_atomic', side_effect=AssertionError('rewrote valid evidence')):
+            record = inspect_source.evidence(paths[0], full_page=True)
+        self.assertEqual(record['image'], str(image))
+        # Even a matching sidecar file hash cannot turn the other page into this one.
+        image.write_bytes(Path(result[1]['image']).read_bytes())
+        record['evidence_sha256'] = inspect_source.file_digest(image)
+        save_json(image.with_suffix('.json'), record)
+        self.assertEqual(json.loads(subprocess.check_output(command, encoding='utf-8')), result)
+        self.assertEqual(image.read_bytes(), original)
+        Image.new('RGB', (200, 120), 'red').save(self.image)
+        with self.assertRaisesRegex(ValueError, 'capture changed'):
+            inspect_source.evidence(paths[0], full_page=True)
+
     def test_old_line_crop_cannot_review_moved_ocr_line(self):
         self.run_import()
         path = self.map_path()
@@ -852,6 +937,42 @@ class NDLSourceTests(unittest.TestCase):
         self.assertEqual(runner.call_count, 1)
         self.assertEqual([row["status"] for row in rows], ["recognized", "recognized"])
 
+    def test_adjacent_text_pages_share_a_decode_but_check_the_actual_bytes(self):
+        with patch.object(Image, "open", wraps=Image.open) as opened:
+            self.run_import()
+        self.assertEqual(opened.call_count, 1)
+        right, left = [read_json(self.map_path(page))["source"] for page in ("p00012", "p00013")]
+        self.assertNotEqual(right["pixel_digest"], left["pixel_digest"])
+        cache = {}
+        page = Page("p1", self.image, "text", [0.5, 0, 1, 1])
+        first, identity = page_image(page, frame_cache=cache)
+        first.close()
+        second, same = page_image(page, frame_cache=cache)
+        self.assertEqual(identity, same)
+        self.assertEqual(second.getpixel((50, 50)), (0, 0, 255))
+        second.close()
+        Image.new("RGB", (200, 120), "red").save(self.image)
+        protected = Page("p2", self.image, "text", [0, 0, 0.5, 1], identity["image_sha256"])
+        with self.assertRaisesRegex(ValueError, "capture bytes changed"):
+            page_image(protected, frame_cache=cache)
+        fresh, changed = page_image(page, frame_cache=cache)
+        self.assertEqual(fresh.getpixel((50, 50)), (255, 0, 0))
+        self.assertNotEqual(changed["image_sha256"], identity["image_sha256"])
+        self.assertEqual(len(cache), 1)
+
+    def test_changed_spread_during_inference_cannot_publish_text_maps(self):
+        def engine(_python, inputs, results, **_kwargs):
+            for file in inputs.glob("*.png"):
+                native(results / file.stem, lines=self.lines)
+            Image.new("RGB", (200, 120), "red").save(self.image)
+            return {"returncode": 0, "detail": ""}
+        with patch.object(ocr_images, "runtime_fingerprint", return_value={"version": "2.0.0"}), \
+                patch.object(ocr_images, "run_engine", side_effect=engine):
+            rows = ocr_images.batch(self.index, self.output)
+        self.assertEqual([r["status"] for r in rows], ["failed", "failed"])
+        self.assertTrue(all("changed during OCR" in r["detail"] for r in rows))
+        self.assertFalse(any(self.map_path(p["id"]).exists() for p in rows))
+
     def test_targeted_import_cli_succeeds_and_keeps_full_inventory_report(self):
         native(self.imports / "p00012", lines=self.lines)
         script = Path(ocr_images.__file__)
@@ -869,6 +990,29 @@ class NDLSourceTests(unittest.TestCase):
         changed[0]["order"], changed[1]["order"] = 1, 0
         self.run_import(lines=changed)
         self.assertTrue(validate.read_project(manifest).source_issues)
+
+    def test_horizontal_hint_reuses_raw_screen_but_follows_current_text(self):
+        sentence = '小さな駅の待合室には、誰の姿も見えなかった。'
+        lines = [{'text': sentence, 'box': [4, 5 + i * 16, 96, 9 + i * 16], 'order': i}
+                 for i in range(5)]
+        lines[3]['text'] = '小さな駅の待合室には。'
+        lines[4]['text'] = 'OPEN'
+        self.run_import(lines=lines)
+        path = self.map_path()
+        cache = self.root / 'cache'
+        original = source_screen.screen([path], cache)
+        self.assertFalse(original['summary']['ready'])
+        alert, = original['attention']
+        self.assertEqual(alert['reason'], 'full_page_review_required')
+        self.assertEqual(alert['short_rows'], ['p00012-l0004'])
+        crop = inspect_source.evidence(path, full_page=True)
+        inspect_source.review_line(path, 'p00012-l0004', after=sentence, image=Path(crop['image']),
+                                   reason='Synthetic recovered clause', expected_text=lines[3]['text'])
+        current = source_screen.screen([path], cache, cached_only=True)
+        self.assertEqual(current['summary']['cached_pages'], 1)
+        self.assertFalse(current['summary']['ready'])
+        self.assertNotIn('short_rows', current['attention'][0])
+        self.assertEqual(current['attention'][0]['reason'], 'full_page_review_required')
 
     def test_horizontal_ruby_association_is_preserved(self):
         self.run_import(lines=[{"text": "魔法の名前", "box": [10, 40, 90, 55]}],

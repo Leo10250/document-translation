@@ -54,6 +54,26 @@ class TranslationBatchTests(unittest.TestCase):
         self.assertEqual(batch["coverage"]["groups"][-1]["skip"], "Running header")
         self.assertEqual(len(batch["coverage"]["locations"]), 4)
 
+    def test_compact_preview_retains_scope_warnings_and_commit_marker(self):
+        compact = translation_batch.preview(self.ledger, compact=True)
+        self.assertIn("z.txt from block 2", compact)
+        self.assertEqual(compact.count("@ a.txt"), 1)
+        self.assertEqual([line for line in compact.splitlines() if line.startswith("[")], [
+            "[001] First half", "[002] of the sentence.", "[003] A passage worth splitting.",
+            "[004] Running header",
+        ])
+        self.assertIn("Check whether this continues", compact)
+        self.assertIn("Review boundary", compact)
+        self.assertNotIn("Later scope.", compact)
+        response = compact.splitlines()[0] + "\n[001-003]\n译文。\n[004]\n!skip 柱"
+        batch = translation_batch.checked_batch(self.ledger, response, root=self.root)
+        with patch('source_text.relative_path', wraps=translation_batch.relative_path) as resolve:
+            translation_batch.rebase_batch(batch, self.root, self.root / 'nested')
+            self.assertEqual(resolve.call_count, 2)
+        refs = batch['units'][0]['blocks'][0]['source_refs'] + batch['coverage']['groups'][1]['source_refs']
+        self.assertEqual(refs, [item['source_ref'] for item in batch['coverage']['locations']])
+        self.assertEqual([ref['file'] for ref in refs], ['../z.txt', '../a.txt', '../a.txt', '../a.txt'])
+
     def test_errors_are_reported_before_output_is_written(self):
         cases = (
             ("[001]\nFirst\n[003-004]\nRest", "Missing or out-of-order source ID 002"),

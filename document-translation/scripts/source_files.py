@@ -80,7 +80,11 @@ def file_digest(path):
         return hashlib.file_digest(handle, "sha256").hexdigest() if hasattr(hashlib, "file_digest") else hashlib.sha256(handle.read()).hexdigest()
 
 
-def page_image(page, *, inspect_frame=None):
+def pixel_digest(image):
+    return digest({"size": image.size, "pixels": hashlib.sha256(image.tobytes()).hexdigest()})
+
+
+def page_image(page, *, inspect_frame=None, frame_cache=None):
     """Return the indexed crop and its transform in EXIF-oriented source pixels."""
     from PIL import Image, ImageOps
 
@@ -88,9 +92,20 @@ def page_image(page, *, inspect_frame=None):
         raise ValueError(f"{page.id}: confirmed clipped capture. {page.capture_blocker}")
     data = page.image.read_bytes()
     sha = verify_capture_hash(page, hashlib.sha256(data).hexdigest())
-    with Image.open(BytesIO(data)) as source:
-        exif_orientation = source.getexif().get(274, 1)
-        original = ImageOps.exif_transpose(source).convert("RGB")
+    # A spread normally supplies two consecutive logical pages. Check the actual
+    # bytes on every read, but decode only once. A full page can be closed by
+    # the caller, so only cache frames from which we return independent crops.
+    key = (page.image, sha)
+    if page.region and frame_cache is not None and key in frame_cache:
+        original, exif_orientation = frame_cache[key]
+    else:
+        if frame_cache is not None:
+            frame_cache.clear()
+        with Image.open(BytesIO(data)) as source:
+            exif_orientation = source.getexif().get(274, 1)
+            original = ImageOps.exif_transpose(source).convert("RGB")
+        if page.region and frame_cache is not None:
+            frame_cache[key] = original, exif_orientation
     if page.legacy_pixel_prefix and not hashlib.sha256(original.tobytes()).hexdigest().startswith(page.legacy_pixel_prefix):
         raise ValueError(f"{page.id}: legacy capture pixels changed: {page.image}")
     if inspect_frame:
@@ -100,7 +115,7 @@ def page_image(page, *, inspect_frame=None):
     identity = {
         "image": str(page.image), "image_sha256": sha,
         "image_size": list(original.size), "crop_box": list(bounds),
-        "pixel_digest": digest({"size": image.size, "pixels": hashlib.sha256(image.tobytes()).hexdigest()}),
+        "pixel_digest": pixel_digest(image),
         "orientation": "exif_transposed",
         "exif_orientation": exif_orientation,
     }

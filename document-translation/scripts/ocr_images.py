@@ -130,6 +130,8 @@ def import_stem(directory, page, identity, ambiguous_stems=()):
 
 
 def extract_figures(document, output, previous=None, *, reviewed_id=None):
+    if not document["figures"]:
+        return
     from PIL import Image, ImageOps
     from hashlib import sha256
 
@@ -221,6 +223,8 @@ def batch(index_path, output, python=sys.executable, *, batch_size=16, timeout=6
 
     def finish(task, raw, status):
         page, identity, key = task["page"], task["identity"], task["key"]
+        if status == "recognized" and file_digest(page.image) != identity["image_sha256"]:
+            raise ValueError("Source changed during OCR. Restore or explicitly re-index the source.")
         directory, record, xml_page, _ = raw
         source_path = output / "source" / f"{page.id}.json"
         previous = read_json(source_path) if source_path.exists() else {}
@@ -246,7 +250,7 @@ def batch(index_path, output, python=sys.executable, *, batch_size=16, timeout=6
             doc["page_review"] = previous["page_review"]
         doc = refresh(doc)
         extract_figures(doc, output, previous)
-        save_source(source_path, doc)
+        save_source(source_path, doc, previous=previous)
         rows[page.id] = {"id": page.id, "status": status, "ocr_processed": True,
                          "source": relative_path(source_path, output), "path": relative_path(source_path.with_suffix('.txt'), output),
                          "cache_key": key, "coverage": doc["coverage"], "visually_verified": False,
@@ -259,6 +263,7 @@ def batch(index_path, output, python=sys.executable, *, batch_size=16, timeout=6
     pending = []
     stem_images = {}
     frame_pages = {}
+    frame_cache = {}
     seen_frames = set()
     for page in pages:
         frame_pages.setdefault(page.image, []).append(page.id)
@@ -266,8 +271,8 @@ def batch(index_path, output, python=sys.executable, *, batch_size=16, timeout=6
             stem_images.setdefault(stem, set()).add(page.image)
     ambiguous_stems = {stem for stem, images in stem_images.items() if len(images) > 1}
     for page in pages:
+        prior = rows.get(page.id, {})
         if only and page.id not in only:
-            prior = rows.get(page.id, {})
             if prior.get("source"):
                 try:
                     source = read_json(output / prior["source"])["source"]
@@ -288,7 +293,8 @@ def batch(index_path, output, python=sys.executable, *, batch_size=16, timeout=6
                 report_warnings([{"image": page.image, "pages": frame_pages[page.image],
                                   "suspect": [side for side in ("left", "right") if edges[side] >= CONTACT]}])
 
-            image, identity = page_image(page, inspect_frame=inspect_frame)
+            image, identity = page_image(page, inspect_frame=inspect_frame, frame_cache=frame_cache)
+            image.close()
             imported = import_stem(import_dir, page, identity, ambiguous_stems) if import_dir else None
             key = digest({"pixels": identity["pixel_digest"], "configuration": configuration if not imported else {"import_files": imported[2]},
                           "input_box": imported[1] if imported else identity["crop_box"]})
@@ -304,10 +310,12 @@ def batch(index_path, output, python=sys.executable, *, batch_size=16, timeout=6
             else:
                 pending.append(task)
                 rows[page.id] = {"id": page.id, "status": "pending", "cache_key": key}
-            image.close()
         except (OSError, ValueError, KeyError, TypeError) as exc:
             rows[page.id] = {"id": page.id, "status": "failed", "detail": str(exc)}
-        checkpoint()
+        # Keep per-page checkpoints for all changes. A warm replay otherwise
+        # rewrites the same volume-sized report once per cached page.
+        if rows[page.id] != prior:
+            checkpoint()
     for start in range(0, len(pending), batch_size):
         tasks = pending[start:start + batch_size]
         with TemporaryDirectory(prefix=".ndl-", dir=output) as temporary:
@@ -317,13 +325,15 @@ def batch(index_path, output, python=sys.executable, *, batch_size=16, timeout=6
             staged = []
             for task in tasks:
                 try:
-                    image, identity = page_image(task["page"])
-                    if identity != task["identity"]:
-                        raise ValueError("Source changed before OCR staging")
-                    image.save(inputs / f"{task['page'].id}.png")
+                    image, identity = page_image(task["page"], frame_cache=frame_cache)
+                    with image:
+                        if identity != task["identity"]:
+                            raise ValueError("Source changed before OCR staging")
+                        image.save(inputs / f"{task['page'].id}.png")
                     staged.append(task)
                 except (OSError, ValueError) as exc:
                     rows[task["page"].id] = {"id": task["page"].id, "status": "failed", "detail": str(exc)}
+            frame_cache.clear()
             started = time.monotonic()
             execution = run_engine(python, inputs, results, timeout=timeout, enable_tcy=enable_tcy) if staged else {}
             for task in staged:
