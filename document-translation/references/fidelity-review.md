@@ -15,9 +15,15 @@ python -B <skill-dir>/scripts/fidelity_review.py prepare project/manifest.json c
 
 `--show` prints the source side. On resume, use `fidelity_review.py show project/review/ch01b01`. It lists page crops, Japanese by group and stable ID, skips and neighboring context. Extra `OCR` rows show changed, excluded or unlinked readings in page order. Keep the full JSON files on disk. Open the source and all original-resolution logical pages in the batch together. Use `inspect_source.py pages MAP ...` to obtain or reuse full-page crops. Check all print in scope including missed lines, joins, headings and artwork. Before opening the draft, note only consequential readings and uncertainties by ID in a few words each. Skip plot summaries.
 
+For long batches add `--compact` to `prepare --show` or either `show` command. Apply the displayed prefixes when writing decisions. Under `@ groups u1:` and `@ lines p00014-`, the row `[3] l0008 …` means group `u1:3`, passage `p00014-l0008`. Continue the group until the next bracketed heading, even across a page turn. Skips and file references stay in full. Omit `--compact` to see every ID in full.
+
 ```text
 python -B <skill-dir>/scripts/fidelity_review.py show project/review/ch01b01 --draft
 ```
+
+The draft view includes the profile's `register` note and matching terms as saved at preparation. A `glossary` in `--context` takes precedence over automatic selection. Keep reader examples in `register`, outside that source-side context. If the requested voice changes, prepare a fresh packet for affected work.
+
+The draft shows `!break` before a new scene. Verify the gap against the image. The break occupies a block without a source ID, so split checked ranges at the gap and use the group numbers shown. For example, a break at block 4 gives `["u1:1-3","u1:5-8"]`.
 
 Compare every numbered Chinese paragraph with the source. Check omissions, additions, quantities, negation, subject, time, causality, repeated actions, implications, relationships and voice. At a vertical page turn, read the last column and the next page's first column together. Check who finishes the sentence and where the quotation ends.
 
@@ -25,9 +31,16 @@ Hold unresolved material. Save verified OCR corrections and wholly undetected pa
 
 For a manual supplement whose original pages are missing from the automatic packet, pass `--source-page MAP` once per page in reading order. When using this option, supply the complete ordered page set for that batch, including pages already linked by OCR.
 
-For fiction, read across group markers as a Chinese reader during this comparison. 意思对了，读来仍费劲的地方也要修。留意层层套叠的定语、生硬搭配、绕口的把字句和对话里的公文腔。让人物直接做出动作。比如「她将视线投向了窗外」可写成「她朝窗外望去」。听一句对白，想想这个人此刻会不会这样说。保留刻意的重复、停顿和没说透的话。
+For fiction, read across group markers during this comparison. Match the reader's examples and the [narrative voice](checkpoints-and-review.md#review-language-and-layout).
 
-对照原句再看一眼。问的还是同一件事吗？原有的条件还在吗？「伸手去够」和「够着了」、「手滑了出去」和「她抽回了手」交代的事不同。别把人物的推断写成定局。
+连读前后几句，先辨认是谁的声音。
+
+- 旁白若像口头转述，找回原句里的视角和细节。「她将视线移向窗外」写的是视线的转移，改成「她往外瞧了瞧」还添了随意的口吻。
+- 日文略去主语时，读到下一句再决定中文是否要补。譬如原文有意让读者猜测来的是谁，一句「来了」就够了。尤其留意同一称号先后指的是谁。
+- 场面一快，连读几句，看能否跟上动作。换手、分合、转身前后，人物和物件的位置要接得上。拆开碍事的长定语，删去拖慢动作的套语。譬如「他做出了拔刀的动作」若确已拔刀，写「他拔出了刀」就好。
+- 对白要接得住上下句。听一听人物的称呼、停顿和话外音。情急时的一声反问、熟人间的打趣，别润成郑重的说明。
+
+对照原句再看一眼。问的还是同一件事吗？原有的条件还在吗？「追える」若只表示还能追过去，就不能断定「追得上」。「手滑了出去」和「她抽回了手」交代的动作也不同。别把人物的推断写成定局，别替原文补上未交代的人数或动机。
 
 If the user prioritizes speed or requests fidelity alone, limit prose fixes to calques that obscure the action, break character or force a reread. In either case keep faithful, readable Chinese verbatim. Fix the smallest natural span. Check the change against the original for agency, cause, degree, uncertainty and timing. A preferred synonym alone warrants no edit. Do this within the fidelity review.
 

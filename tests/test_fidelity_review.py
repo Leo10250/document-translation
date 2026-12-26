@@ -8,6 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'document-translation' / 'scripts'))
 from ndl_fixtures import native
@@ -171,6 +172,7 @@ class FidelityReviewTests(unittest.TestCase):
         self.assertIn(self.image.name, packet['dependencies'])
         source_view = review.preview(path)
         self.assertIn('../supplement.txt#1 木が折れた。', source_view)
+        self.assertIn('[1] ../supplement.txt#1 木が折れた。', review.preview(path, compact=True))
         self.assertIn('p00002-l0001', source_view)
         self.assertIn('柱が割れていた。', source_view)
         decision = {'packet': packet['id'], 'checked': ['u1:1'],
@@ -220,6 +222,12 @@ class FidelityReviewTests(unittest.TestCase):
         self.assertLess(source.index('[skip:1] skipped: Printed header'), source.index('[u1:1]'))
         draft = subprocess.check_output(command + ['--draft'], encoding='utf-8')
         self.assertIn('[u1:1 ¶1] 风声。\n[u1:1 ¶2] 静了。', draft)
+        compact = subprocess.check_output(command + ['--compact'], encoding='utf-8')
+        self.assertIn('@ groups u1:', compact)
+        self.assertIn('[skip:1] skipped: Printed header\n@ lines p00001-\nl0001 柱が割れていた。', compact)
+        self.assertIn('[1] l0002 風は静かだった。', compact)
+        shorter = subprocess.check_output(command + ['--compact', '--draft'], encoding='utf-8')
+        self.assertIn('@ groups u1:\n[1 ¶1] 风声。\n[1 ¶2] 静了。', shorter)
         packet = read_json(path / 'source.json')
         decision = dict(packet=packet['id'], checked=packet['group_order'], screenshots=[self.maps[0].stem],
                         unresolved=[], edits=[dict(block='u1:1', before='静了', after='很静', reason='State')])
@@ -227,6 +235,128 @@ class FidelityReviewTests(unittest.TestCase):
             review.stage(self.manifest, path, decision)
         decision['edits'][0]['paragraph'] = 2
         self.assertEqual(review.stage(self.manifest, path, decision)['edits'][0]['paragraph'], 2)
+
+    def test_compact_preview_keeps_cross_page_group_and_exact_locator_for_decisions(self):
+        ledger = prepare(self.maps, root=self.root, unit='u1')
+        response = batch_marker(ledger) + '\n[001]\n甲\n[002-003]\n乙\n[004]\n丙'
+        batch = checked_batch(ledger, response, root=self.root)
+        save_json(self.batch_paths[0], rebase_batch(batch, self.root, self.batch_paths[0].parent))
+        path = self.root / 'review' / 'b1'
+        command = [sys.executable, '-B', review.__file__, 'prepare', str(self.manifest), 'b1', str(path)]
+        printed = subprocess.check_output(command + ['--show', '--compact'], encoding='utf-8')
+        self.assertEqual(printed.rstrip(), review.preview(path, compact=True))
+        self.assertEqual(subprocess.check_output(command + ['--compact'], encoding='utf-8'), printed)
+        self.assertIn('@ lines p00001-\n[1] l0001 柱が割れていた。\n[2] l0002 風は静かだった。\n'
+                      '@ lines p00002-\nl0001 柱が割れていた。\n[3] l0002 風は静かだった。', printed)
+        packet = read_json(path / 'source.json')
+        self.assertIn('[u1:2]\np00001-l0002 風は静かだった。\np00002-l0001 柱が割れていた。', review.preview(path))
+        change = dict(block='u1:2', before='乙', after='柱子裂开了。', reason='Restore the subject')
+        decision = dict(packet=packet['id'], checked=['u1:1-3'], screenshots=[m.stem for m in self.maps],
+                        unresolved=[], edits=[change])
+        change['passages'] = ['l0001']
+        with self.assertRaisesRegex(ValueError, 'cite the affected source passages'):
+            review.stage(self.manifest, path, decision)
+        change['passages'] = ['p00002-l0001']
+        receipt = review.stage(self.manifest, path, decision)
+        self.assertEqual(receipt['edits'][0]['source_refs'], [packet['sources']['u1:2'][1]['ref']])
+
+    def test_compact_preview_keeps_distinct_units_in_full(self):
+        batch = read_json(self.batch_paths[0])
+        batch['units'].append({'id': 'another-unit', 'blocks': [batch['units'][0]['blocks'].pop()]})
+        save_json(self.batch_paths[0], batch)
+        path, _, _ = self.prepare()
+        for side in (False, True):
+            printed = review.preview(path, draft=side, compact=True)
+            self.assertNotIn('@ groups', printed)
+            self.assertIn('[u1:1]', printed)
+            self.assertIn('[another-unit:1]', printed)
+
+    def test_register_examples_are_bound_to_the_draft_and_hidden_from_source(self):
+        profile = self.root / 'editorial.json'
+        note = '第三人称旁白。译例「塔影逐渐隐没在暮色之中。」'
+        save_json(profile, read_json(profile) | {'register': note})
+        path, packet, decision = self.prepare()
+        self.assertNotIn(note, review.preview(path))
+        self.assertNotIn(note, json.dumps(packet, ensure_ascii=False))
+        self.assertEqual(review.preview(path, draft=True).count(note), 1)
+        draft_path = path / 'draft.json'
+        draft = read_json(draft_path)
+        self.assertEqual(draft['register'], note)
+        save_json(draft_path, draft | {'register': '改用另一种语气'})
+        with self.assertRaisesRegex(ValueError, 'Prepared draft changed'):
+            review.preview(path, draft=True)
+        with self.assertRaisesRegex(ValueError, 'Prepared draft changed'):
+            review.stage(self.manifest, path, decision)
+        save_json(draft_path, draft)
+        self.assertEqual(review.stage(self.manifest, path, decision)['edits'], [])
+        review.publish(self.manifest, self.output, [path])
+        self.assertNotIn(note, self.output.read_text(encoding='utf-8'))
+        self.assertFalse(read_project(self.output, strict_receipts=True).source_issues)
+
+    def test_scene_break_survives_review_and_export_without_a_phantom_source_group(self):
+        ledger = prepare(self.maps[:1], root=self.root, unit='u1')
+        response = batch_marker(ledger) + '\n[001]\n柱子裂开了。\n[002]\n!break\n风很静。'
+        draft = checked_batch(ledger, response, root=self.root)
+        save_json(self.batch_paths[0], rebase_batch(draft, self.root, self.batch_paths[0].parent))
+        first, packet, decision = self.prepare()
+        self.assertEqual(packet['group_order'], ['u1:1', 'u1:3'])
+        self.assertNotIn('!break', review.preview(first))
+        self.assertIn('!break\n[u1:3] 风很静。', review.preview(first, draft=True))
+        self.assertIn('!break\n[3] 风很静。', review.preview(first, draft=True, compact=True))
+        decision['edits'] = [{'block': 'u1:3', 'before': '风很静。', 'after': '风声很轻。',
+                              'reason': 'Retain the quiet after the break'}]
+        review.stage(self.manifest, first, decision)
+        second, _, decision = self.prepare('b2')
+        review.stage(self.manifest, second, decision)
+        review.publish(self.manifest, self.output, [first, second])
+        project = read_project(self.output, strict_receipts=True)
+        self.assertTrue(project.complete)
+        book = self.root / 'scene.epub'
+        build(self.output, book, allow_partial=False)
+        verify_epub(book, project)
+        with ZipFile(book) as archive:
+            text = ''.join(archive.read(p).decode('utf-8') for p in archive.namelist() if p.endswith('.xhtml'))
+        self.assertEqual(text.count('<hr/>'), 1)
+        self.assertLess(text.index('柱子裂开了。'), text.index('<hr/>'))
+        self.assertLess(text.index('<hr/>'), text.index('风声很轻。'))
+        self.assertNotIn('!break', text)
+
+    def test_register_is_optional_and_new_packets_adopt_current_profile(self):
+        old, packet, _ = self.prepare()
+        self.assertNotIn('register', read_json(old / 'draft.json'))
+        profile = self.root / 'editorial.json'
+        save_json(profile, read_json(profile) | {'register': '  口吻随叙述者而变。 '})
+        new, revised, _ = self.prepare(folder='revised')
+        self.assertNotEqual(revised['id'], packet['id'])
+        self.assertEqual(packet['sources'], revised['sources'])
+        self.assertNotIn('口吻随叙述者而变。', review.preview(old, draft=True))
+        self.assertEqual(read_json(new / 'draft.json')['register'], '口吻随叙述者而变。')
+
+    def test_invalid_register_is_reported_before_writing_a_packet(self):
+        profile = self.root / 'editorial.json'
+        save_json(profile, read_json(profile) | {'register': ['旁白平实']})
+        with self.assertRaisesRegex(ValueError, 'register note'):
+            read_project(self.manifest)
+        with self.assertRaisesRegex(ValueError, 'register note'):
+            self.prepare()
+        self.assertFalse((self.root / 'review' / 'b1' / 'source.json').exists())
+
+    def test_review_selects_terms_from_current_source_and_respects_manual_glossary(self):
+        profile = self.root / 'editorial.json'
+        terms = [
+            {'source': '柱', 'target': '立柱', 'status': 'provisional'},
+            {'source': '雨', 'target': '雨滴', 'status': 'verified'},
+        ]
+        save_json(profile, read_json(profile) | {'glossary': {'entries': terms}, 'register': '旁白平实'})
+        path, _, _ = self.prepare()
+        self.assertNotIn('立柱', review.preview(path))
+        self.assertEqual(read_json(path / 'draft.json')['glossary'], {'provisional': {'柱': '立柱'}})
+        self.assertEqual(review.preview(path, draft=True).count('立柱'), 1)
+        manual = self.root / 'manual'
+        review.prepare(self.manifest, 'b1', manual, context={'glossary': {'柱': '廊柱'}})
+        self.assertIn('廊柱', review.preview(manual))
+        self.assertNotIn('glossary', read_json(manual / 'draft.json'))
+        self.assertIn('旁白平实', review.preview(manual, draft=True))
 
     def test_validation_reuses_reads_only_inside_one_snapshot(self):
         with patch.object(source_text, 'source_document', wraps=source_text.source_document) as read_map, \

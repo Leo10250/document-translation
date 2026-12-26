@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import sys
 
+from editorial import hint_lines, profile_hints
 from review_checks import (PACKET_VERSION, payload, read_packet, review_groups, skipped_groups,
                            text_blocks, verify_coverage, verify_reviewed_sources)
 from source_files import ID, digest, file_digest, read_json, save_atomic
@@ -136,6 +137,16 @@ def prepare(manifest, batch, directory, *, context=None, source_pages=()):
                 neighboring_source[label] = adjacent[neighbor]['source'][-2:] if offset < 0 else adjacent[neighbor]['source'][:2]
                 neighboring_target[label] = adjacent[neighbor]['target'][-2:] if offset < 0 else adjacent[neighbor]['target'][:2]
     draft = {'neighbors': neighboring_target, 'targets': {key: block['target'] for key, block in blocks.items()}}
+    breaks = [f'{unit["id"]}:{i}' for unit in baseline['units']
+              for i, block in enumerate(unit['blocks'], 1)
+              if 'target' in block and i > 1 and unit['blocks'][i - 2].get('break')]
+    if breaks:
+        draft['break_before'] = breaks
+    # Keep Chinese examples on the draft side, covered by its digest.
+    if 'editorial_profile' in manifest_data:
+        profile = read_json(project_path(root, manifest_data['editorial_profile']))
+        passages = (row['text'] for key in ordered_groups if key in blocks for row in sources[key])
+        draft.update(profile_hints(profile, passages, include_glossary='glossary' not in (context or {})))
     packet = {'schema_version': PACKET_VERSION, 'draft_digest': digest(draft), 'group_order': ordered_groups, 'batch': batch, 'section': entry['section'], 'title': entry['title'],
               'accepted': entry['path'], 'context': context or {}, 'neighbors': neighboring_source,
               'pages': list(pages.values()), 'sources': sources,
@@ -161,21 +172,35 @@ def locator(ref):
     return ref.get('passage') or f'{ref["file"]}#{ref["block"]}'
 
 
-def preview(directory, *, draft=False):
+def preview(directory, *, draft=False, compact=False):
     """Render one side only. Keep full hashes and duplicate readings in the packet."""
     packet = read_packet(directory / 'source.json')
     side = read_draft(directory, packet) if draft else packet
     lines = [f'{packet["batch"]} {packet["section"]} {packet["title"]}', f'packet {packet["id"]}']
+    if draft:
+        lines.extend(hint_lines(side))
     for key in ('context', 'neighbors'):
         if side.get(key):
             lines.append(f'{key} {json.dumps(side[key], ensure_ascii=False)}')
+    # Only abbreviate a shared unit. Skips keep their own complete identifiers.
+    prefix = ''
+    if compact:
+        units = {key.partition(':')[0] for key in packet['group_order'] if key not in packet['skip_reasons']}
+        if len(units) == 1 and 'skip' not in units:
+            prefix = units.pop() + ':'
+            lines.append(f'@ groups {prefix}')
     if draft:
+        breaks = set(side.get('break_before', []))
         for group in packet['group_order']:
             if group in packet['skip_reasons']:
                 continue
+            if group in breaks:
+                lines.append('!break')
             paragraphs = side['targets'][group]
             for number, text in enumerate(paragraphs, 1):
-                label = group if len(paragraphs) == 1 else f'{group} ¶{number}'
+                label = group.removeprefix(prefix)
+                if len(paragraphs) > 1:
+                    label += f' ¶{number}'
                 lines.append(f'[{label}] {text}')
         return '\n'.join(lines)
 
@@ -186,12 +211,31 @@ def preview(directory, *, draft=False):
             key = line['id']
             if line['status'] != 'included' or key not in current or current[key] != line['raw_text']:
                 lines.append(f'OCR #{number} {key} {line["status"]} {line["raw_text"]}')
+    lines.extend(source_rows(packet, prefix, compact))
+    return '\n'.join(lines)
+
+
+def source_rows(packet, prefix, compact):
+    """Render each stable source once, including groups split by a page turn."""
+    line_prefix = ''
     for group in packet['group_order']:
         reason = packet['skip_reasons'].get(group)
-        lines.append(f'[{group}]' + (f' skipped: {reason}' if reason else ''))
+        heading = f'[{group.removeprefix(prefix)}]' + (f' skipped: {reason}' if reason else '')
+        if not compact or reason:
+            yield heading
+            heading = ''
         for row in packet['sources'][group]:
-            lines.append(f'{locator(row["ref"])} {row["text"]}')
-    return '\n'.join(lines)
+            key = locator(row['ref'])
+            if compact and 'passage' in row['ref']:
+                match = re.fullmatch(rf'({ID.pattern}-)(l[0-9]+)', key)
+                if match:
+                    if line_prefix != match[1]:
+                        line_prefix = match[1]
+                        yield f'@ lines {line_prefix}'
+                    key = match[2]
+            label = f'{heading} {key}' if heading else key
+            yield f'{label} {row["text"]}'
+            heading = ''
 
 
 def expand_checked(checked, limit):
@@ -419,6 +463,7 @@ def main():
     show = commands.add_parser('show', help='Read the source first, then the draft in a separate call')
     show.add_argument('packet', type=Path)
     show.add_argument('--draft', action='store_true', help='Show numbered Chinese paragraphs only after source review')
+    show.add_argument('--compact', action='store_true', help='Show shared group and line prefixes once')
     for command in ('prepare', 'stage', 'publish', 'status'):
         sub = commands.add_parser(command)
         sub.add_argument('manifest', type=lambda value: Path(value).resolve())
@@ -426,7 +471,8 @@ def main():
             if command == 'prepare':
                 sub.add_argument('batch')
                 sub.add_argument('--context', type=Path)
-                sub.add_argument('--show', action='store_true', help='Print the compact source side immediately')
+                sub.add_argument('--show', action='store_true', help='Print the source view immediately')
+                sub.add_argument('--compact', action='store_true', help='Show the source with shared prefixes once')
                 sub.add_argument('--source-page', type=Path, action='append', default=[],
                                  help='Supply the complete ordered map list when a supplement adds a page')
             sub.add_argument('packet', type=lambda value: Path(value).resolve())
@@ -442,16 +488,16 @@ def main():
     try:
         if args.command == 'show':
             sys.stdout.reconfigure(encoding='utf-8')
-            print(preview(args.packet, draft=args.draft))
+            print(preview(args.packet, draft=args.draft, compact=args.compact))
             return
         if args.command == 'prepare':
             args.packet.relative_to(args.manifest.parent)
             context = read_json(args.context) if args.context else None
             result = {'packet': prepare(args.manifest, args.batch, args.packet, context=context,
                                         source_pages=args.source_page)}
-            if args.show:
+            if args.show or args.compact:
                 sys.stdout.reconfigure(encoding='utf-8')
-                print(preview(args.packet))
+                print(preview(args.packet, compact=args.compact))
                 return
         elif args.command == 'stage':
             args.packet.relative_to(args.manifest.parent)

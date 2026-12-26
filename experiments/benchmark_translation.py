@@ -51,6 +51,7 @@ def views(manifest, ledgers, size):
     sys.path.insert(0, str(SCRIPTS))
     import fidelity_review
     import translation_batch
+    from editorial import hint_lines, profile_hints
     from source_files import read_json
     from validate import project_path
 
@@ -60,13 +61,34 @@ def views(manifest, ledgers, size):
         counts['ledgers'] += 1
         counts['numbered'] += size(translation_batch.preview(data))
         counts['numbered_compact'] += size(translation_batch.preview(data, compact=True))
-    for receipt in read_json(manifest).get('fidelity_review', {}).values():
+    project = read_json(manifest)
+    profile = None
+    if 'editorial_profile' in project:
+        profile = read_json(project_path(manifest.parent, project['editorial_profile']))
+    for receipt in project.get('fidelity_review', {}).values():
         directory = project_path(manifest.parent, receipt['file']).parent
         counts['packets'] += 1
         for side in ('source', 'draft'):
             data = read_json(directory / f'{side}.json')
             counts[side + '_json'] += size(json.dumps(data, ensure_ascii=False, separators=(',', ':')))
             counts[side + '_view'] += size(fidelity_review.preview(directory, draft=side == 'draft'))
+            counts[side + '_compact'] += size(fidelity_review.preview(directory, draft=side == 'draft', compact=True))
+            if side == 'source' and profile:
+                # Compare the same compact spelling format with and without per-batch selection.
+                passages = (r['text'] for key in data['group_order'] if key not in data['skip_reasons']
+                            for r in data['sources'][key])
+                hints = profile_hints(profile, passages)
+                counts['selected_hints'] += size('\n'.join(hint_lines(hints)))
+                counts['selected_terms'] += sum(len(terms) for terms in hints.get('glossary', {}).values())
+    if counts['packets'] and profile:
+        # One rendering per canonical term, even for names that overlap or have aliases.
+        all_hints = profile_hints(profile, (), include_glossary=False)
+        terms = {}
+        for term in profile['glossary']['entries']:
+            choices = [term['target'], *term.get('allowed', [])]
+            terms.setdefault(term['status'], {})[term['source']] = choices if len(choices) > 1 else choices[0]
+        all_hints['glossary'] = terms
+        counts['all_hints_once'] = size('\n'.join(hint_lines(all_hints)))
     return counts
 
 

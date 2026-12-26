@@ -21,13 +21,17 @@ Start around four to five pages for chapters of any length. Shorten the batch fo
 Prepare the acceptance ledger after applying source decisions. Supply current source maps or accessible UTF-8 source files in verified reading order. Resolve source-map paths from an OCR report relative to that report. The helper also recognizes a normalized TXT projection's adjacent source-map JSON. Ordinary `prepare` checks the selected source references and their review status. Screen warnings guide inspection during translation.
 
 ```text
-python -B <skill-dir>/scripts/translation_batch.py prepare <ledger.json> --unit ch01b01 --compact <first-source-map.json> <second-source-map.json>
+python -B <skill-dir>/scripts/translation_batch.py prepare <ledger.json> --unit ch01b01 --compact --editorial-profile editorial.json <first-source-map.json> <second-source-map.json>
 python -B <skill-dir>/scripts/translation_batch.py commit <ledger.json> <translation.txt> <reviewed-batch.json>
 ```
 
 `--compact` prints each filename and starting block once, retaining every alias, passage and boundary warning. Keep the full ledger on disk. Use `--first-block` and `--last-block` to bound the first and last files. Resolve positions after corrections. Check the draft against current ranges, text, revisions and order. Revisit changes in meaning or context before copying the exact `!batch` line.
 
+The optional `--editorial-profile` adds context lines for the project's `register` and matching glossary terms. It checks the selected text across column and page breaks, includes aliases and groups preferred spellings and alternatives by verification status. Supply any additional context for an implicit name or a reading lost in OCR. Keep the `@` lines out of the translation. They leave the ledger and `!batch` line unchanged.
+
 Stable page/line IDs identify evidence. Aliases belong to this ledger. List aliases in order on their own lines. Use a range for a merge, blank lines between target paragraphs and `!skip <reason>` for a verified artifact such as a running header.
+
+Check unusually wide gaps between columns against the page. Recover missed print first. For a printed scene break made with whitespace, put `!break` directly below the heading of the first translated group after the gap. This inserts a separate break block without consuming an alias. The EPUB renders it as a short horizontal rule. Preserve a printed symbol with its own source reference.
 
 ```text
 !batch <copy the value from prepare>
@@ -36,6 +40,7 @@ Stable page/line IDs identify evidence. Aliases belong to this ledger. List alia
 A translation of two adjacent source passages.
 
 [003]
+!break
 A first target paragraph.
 
 A second target paragraph.
@@ -44,7 +49,7 @@ A second target paragraph.
 !skip Repeated running header
 ```
 
-Commit checks that every selected passage is covered once and in order, then stages one text unit with a coverage record. Identical retries reuse existing output. Place figures and scene breaks using the existing project format. Reopen the staged file and validate a candidate manifest before atomically publishing it through the single writer. Only publication advances the checkpoint.
+Commit checks that every selected passage is covered once and in order, then stages one text unit with a coverage record. Identical retries reuse existing output. Place figures using the existing project format. Reopen the staged file and validate a candidate manifest before atomically publishing it through the single writer. Only publication advances the checkpoint.
 
 End at a coherent passage or defer a trailing column into the next batch. For example, accept `ch01b01` through `p00015-l0022` and start `ch01b02` at `p00015-l0023`. Carry the deferred column's stable ID, visually checked Japanese and preceding context into the next batch. Accept the deferred material exactly once. Give the batches distinct IDs and the same manifest section and title so they assemble into one chapter.
 
@@ -156,11 +161,14 @@ Prepare each batch from the in-scope files. A bound inventory counts every parag
 
 ## Review language and layout
 
-Draft fiction as connected Chinese. In vertical Japanese follow each column down, then left in the verified page order. Check ruby that changes a name, voice or double meaning. Read through column and page breaks to the end of the action or exchange. Merge adjacent aliases as needed. Preserve paragraph beats and speaker turns.
+In vertical Japanese follow each column down, then left in verified page order. Check ruby for names, voice and double meanings. Read across column and page breaks to the end of the action or exchange. Merge adjacent aliases as needed. Preserve paragraph beats and speaker turns.
 
-- 先听叙述者的口气。贴着人物写时，跟着他的耳目走。长定语可拆成动作，句子落在最要紧的字眼上。如「雨がやんだことに、ようやく気づいた」可写「这才发觉，雨停了。」主语明白时可省，换人时要清楚。
-- 对话接着上一句写。让称呼、措辞和停顿带出亲疏、试探和改口。冷幽默留给读者自己会意，话没说完就停在那儿。
-- 连起来读，拗口处换句法。保住轻重、次数、因果和动作的结果。原文没交代谁先动手、究竟有几个，就留些余地。分清「按理该」和「确实如此」，别添解释、比喻或情绪。
+**轻小说译笔。** 先看读者选定的译例，再参考同系列、同一叙述视角的相近场景。分别把握旁白和人物的口吻。
+
+- 第三人称旁白用自然、平实的现代书面语。顺着人物的视线写清眼前的变化，留住身影、神情、姿势等有用的细节。写动作时交代清楚谁要做什么、受到什么阻碍。譬如「彼女の手はドアノブに触れる寸前で止まった」可译为「她的手在即将触及门把时停了下来。」停在何处，正是这一句的分量所在。
+- 动作接连发生时，先在心里走一遍。谁还握着什么？哪两件事同时发生？若同一件东西分成几股，前后的动词和量词要让人看得出它们原是一体。突变时让动作尽早落在句中，临敌时的一声警告也要来得及喊出口。
+- 对白接着上一句写。想想这个人此刻在对谁说话，以称呼、措辞和停顿传达亲疏与言外之意。亲近的人谈正事也有自己的口气。第一人称的自嘲、人物心声和贴近人物的叙述，随原文保留口语色彩。
+- 中文读来拗口时，先理顺主语、修饰关系和分句。舒缓处容得下长句，突变处不妨短促。别为求顺口把旁白改成闲谈，也别为求文雅堆叠四字词、添上比喻或把对白写成说明文。
 
 Preserve meaning, chronology, viewpoint, register and reveal timing in the requested Chinese convention. For documents follow the source's function and structure. Check accessible text against the Japanese. For screenshots publish the [source-first fidelity review](fidelity-review.md) before delivery. Verify joins, locators and artwork anchors. Report scope, unresolved issues and delivery status.
 
@@ -168,9 +176,12 @@ Preserve meaning, chronology, viewpoint, register and reveal timing in the reque
 
 Set the manifest's required top-level `"editorial_profile": "editorial.json"` to a project-relative file before drafting. Keep the same profile through handoffs. Use the series' licensed Chinese edition and anchored source passages to confirm spellings. Record the reference when approving a rendering. Carry provisional choices forward with their evidence until the concept is clear. Automated validation uses this saved profile.
 
+For fiction, save a short optional `register` string in this profile. Describe the narrator and any contrasting voices. Include one or two reader-approved examples when available. Use relevant chapter prose to infer style from supplied references. Keep the note local and reuse it across batches. It guides judgment and creates no required wording or banned phrases.
+
 ```json
 {
   "schema_version": 1,
+  "register": "旁白沉静，保留人物眼中的景物变化。兄妹独处时说话随意，妹妹在外人面前仍用敬语。",
   "glossary": {
     "entries": [
       {

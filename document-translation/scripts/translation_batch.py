@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import sys
 
+from editorial import hint_lines, profile_hints
 from source_files import digest, identifier, positive_int, read_json, save_json
 from source_text import paragraphs, reference_identity, reference_issue, rebase_references, relative_path, source_document
 
@@ -114,9 +115,12 @@ def batch_marker(ledger):
     return f"!batch {digest(ledger)[:16]}"
 
 
-def preview(ledger, *, compact=False):
+def preview(ledger, *, compact=False, profile=None):
     passages = ledger["passages"]
     lines = [batch_marker(ledger)]
+    if profile:
+        hints = profile_hints(profile, (p["text"] for p in passages))
+        lines.extend(f"@ {line}" for line in hint_lines(hints))
     for number, passage in enumerate(passages, 1):
         if compact:
             if number == 1 or passage['file'] != passages[number - 2]['file']:
@@ -197,6 +201,15 @@ def checked_batch(ledger, response, *, root=None):
             raise ValueError(f"Missing or out-of-order source ID {alias(expected)}; found {first}")
         group = {"first": first, "last": last}
         references = [passage["source_ref"] for passage in passages[start - 1:stop] if "source_ref" in passage]
+        # A printed gap belongs before the next paragraph. It has no source ID.
+        if body.startswith("!break"):
+            line, _, body = body.partition("\n")
+            body = body.strip()
+            if line.strip() != "!break" or not body or body.startswith("!skip"):
+                raise ValueError(f"Put !break alone before the translated text for {first}")
+            blocks.append({"break": True})
+        if any(line.strip() == "!break" for line in body.splitlines()):
+            raise ValueError(f"Put !break directly below a numbered heading for {first}")
         if body.startswith("!skip"):
             reason = body.removeprefix("!skip").strip()
             if not body.startswith("!skip ") or not reason or "\n" in body:
@@ -223,7 +236,7 @@ def checked_batch(ledger, response, *, root=None):
         raise ValueError("The staged text unit must include at least one translated passage")
     return {
         "units": [{"id": unit, "blocks": blocks}],
-        'review_warnings': [{'block': index, **warning} for index, block in enumerate(blocks, 1)
+        'review_warnings': [{'block': index, **warning} for index, block in enumerate(blocks, 1) if 'target' in block
                             for warning in target_warnings(block['target'])],
         "coverage": {
             "batch": marker.split()[1],
@@ -269,6 +282,7 @@ def main():
     prep.add_argument("--first-block", type=positive_int, default=1)
     prep.add_argument("--last-block", type=positive_int)
     prep.add_argument("--compact", action="store_true", help="Show the locator once per source file")
+    prep.add_argument("--editorial-profile", type=Path, help="Show the register note and matching glossary terms")
     prep.add_argument("--screen-cache", type=Path, help="Require cleared screening for image-backed source maps")
     prep.add_argument("--screen-policy", choices=("legacy", "conservative"), default="legacy")
     prep.add_argument("files", nargs="+", type=Path, help="UTF-8 text files in their verified reading order")
@@ -282,12 +296,14 @@ def main():
         if args.command == "prepare":
             if ledger_path in {file.resolve() for file in args.files}:
                 raise ValueError("The ledger path is also a source file")
+            profile = read_json(args.editorial_profile) if args.editorial_profile else None
             ledger = prepare(args.files, root=ledger_path.parent, unit=args.unit,
                              first_block=args.first_block, last_block=args.last_block, screen_cache=args.screen_cache,
                              screen_policy=args.screen_policy)
+            view = preview(ledger, compact=args.compact, profile=profile)
             save_once(ledger_path, ledger)
             sys.stdout.reconfigure(encoding="utf-8")
-            print(preview(ledger, compact=args.compact))
+            print(view)
         else:
             output = args.output.resolve()
             if output in {ledger_path, args.translation.resolve()}:

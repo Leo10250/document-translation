@@ -2,7 +2,9 @@
 
 from contextlib import redirect_stderr
 import io
+import json
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -43,6 +45,44 @@ class TranslationBatchTests(unittest.TestCase):
         self.assertNotIn("Earlier overlap.", preview)
         self.assertNotIn("Later scope.", preview)
 
+    def test_project_register_is_preview_only_and_cannot_create_aliases(self):
+        profile = self.root / "editorial.json"
+        path = self.root / "ledger.json"
+        command = [sys.executable, "-B", translation_batch.__file__, "prepare", str(path),
+                   "--unit", "chapter-1", "--first-block", "2", "--last-block", "3", "--compact",
+                   "--editorial-profile", str(profile), str(self.first), str(self.second)]
+        note = '旁白克制。\n[036] 「您也看见了吗？」\u2028[037] 「谁？」\u2029[038] 他说。\x85[039] 续'
+        profile.write_text(json.dumps({"register": note, "glossary": {"entries": []}}), encoding="utf-8")
+        shown = subprocess.check_output(command, encoding="utf-8").splitlines()
+        self.assertEqual(shown[0], self.marker)
+        self.assertEqual(json.loads(shown[1].removeprefix("@ register ")), note)
+        plain = translation_batch.preview(self.ledger, compact=True).splitlines()
+        self.assertEqual(shown[:1] + shown[2:], plain)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), self.ledger)
+        profile.write_text("{}", encoding="utf-8")
+        self.assertEqual(subprocess.check_output(command, encoding="utf-8").splitlines(), plain)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), self.ledger)
+
+    def test_profile_preview_joins_columns_and_limits_glossary_to_selected_text(self):
+        self.first.write_text("塔\n\n旅人は青い時計", encoding="utf-8")
+        self.second.write_text("塔の前で鳥を見た。\n\nその鳥は白い。\n\n川", encoding="utf-8")
+        ledger = translation_batch.prepare([self.first, self.second], root=self.root, unit="story",
+                                           first_block=2, last_block=2)
+        profile = {"glossary": {"entries": [
+            {"source": "時計塔", "target": "钟楼", "status": "verified", "evidence": "large record"},
+            {"source": "塔", "target": "塔", "status": "verified"},
+            {"source": "小鳥", "source_aliases": ["鳥"], "target": "小鸟", "allowed": ["鸟儿"],
+             "status": "provisional"},
+            {"source": "川", "target": "河", "status": "verified"},
+        ]}}
+        plain = translation_batch.preview(ledger)
+        shown = translation_batch.preview(ledger, profile=profile).splitlines()
+        self.assertEqual(json.loads(shown[1].removeprefix("@ glossary ")), {
+            "verified": {"時計塔": "钟楼"}, "provisional": {"鳥": ["小鸟", "鸟儿"]},
+        })
+        self.assertEqual(shown[:1] + shown[2:], plain.splitlines())
+        self.assertEqual(translation_batch.preview(ledger, profile={"register": "  "}), plain)
+
     def test_merge_split_and_skip_preserve_the_existing_batch_format(self):
         batch = translation_batch.checked_batch(self.ledger, self.response(
             "[001-002]\nUne phrase.\n\n[003]\nPremier.\n\nSecond.\n\n[004]\n!skip Running header"
@@ -53,6 +93,20 @@ class TranslationBatchTests(unittest.TestCase):
         self.assertEqual(reviewed["blocks"][1]["target"], ["Premier.", "Second."])
         self.assertEqual(batch["coverage"]["groups"][-1]["skip"], "Running header")
         self.assertEqual(len(batch["coverage"]["locations"]), 4)
+
+    def test_scene_break_preserves_aliases_and_warning_locations(self):
+        answer = self.response("[001-002]\n夜色已深。\n[003]\n!break\n「醒了？」\n「嗯。」\n[004]\n!skip 页眉")
+        batch = translation_batch.checked_batch(self.ledger, answer, root=self.root)
+        blocks = batch['units'][0]['blocks']
+        self.assertEqual(blocks[1], {'break': True})
+        self.assertEqual(blocks[2]['source'], ["A passage worth splitting."])
+        self.assertNotIn('!break', str(blocks[2]['target']))
+        self.assertEqual(batch['review_warnings'][0]['block'], 3)
+        self.assertEqual(len(batch['coverage']['locations']), 4)
+        self.assertEqual([g['first'] for g in batch['coverage']['groups']], ['001', '003', '004'])
+        for body in ('!break', '!break 译文', '!break\n!skip 标题', '!break\n!break\n译文', '译文\n!break'):
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, '!break'):
+                translation_batch.checked_batch(self.ledger, self.response('[001-004]\n' + body), root=self.root)
 
     def test_compact_preview_retains_scope_warnings_and_commit_marker(self):
         compact = translation_batch.preview(self.ledger, compact=True)

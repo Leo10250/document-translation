@@ -19,11 +19,59 @@ The fidelity review regressions exercise draft integrity, exact receipt coverage
 
 ## Chinese fiction and workflow costs
 
-The December 2026 trial compared the skill with `origin/main` at `946bf0f` on Windows. All 159 regression tests passed. With site packages disabled the runner reported 52 tests, including five skipped image modules. The skill validator also passed.
+The first December 2026 trial compared `a4a7ab9` with `origin/main` at `946bf0f` on Windows. All 159 regression tests passed. With site packages disabled the runner reported 52 tests, including five skipped image modules. The skill validator also passed.
 
 The main weaknesses were awkward but defensible Chinese surviving review, lost information at column joins, repeated OCR metadata in model input and repeated file reads during validation. Earlier local trials had mixed results from extra polishing and from restarting with fresh context. This revision keeps one integrated draft and one separate source-first review.
 
-### Reading quality
+### Follow-up on Chinese narrative voice
+
+A reader preferred the earlier translation in two places where conversational rewrites lost a visual detail or softened a deliberate action. Across nine Chinese light novel catalogs, 116 of 117 entries had narrative passages to sample. One was an art collection. The samples included alternate editions and bonus fiction. Third-person description often stayed measured while nearby speech, private thoughts and first-person comedy could be distinctly colloquial. The revised guide makes the reader's examples and the voice of the scene the starting point. An initial, more formal instruction lost all four returning novel scenes in the first blind comparison and was discarded.
+
+The follow-up covered **31 pages in 13 scenes**. The primary comparison used 24 vertical novel pages from three volumes of one series and four unrelated horizontal web fiction screenshots. These ten scenes contained 18,525 Japanese characters, 635 source references and 482 aligned groups. Eight novel pages were new. The other 20 pages reused the prior comparison output. Seven Japanese readings on the reused pages differed in punctuation, spacing or kana after corrections. The two new four-page scenes used the same corrected text on both sides. The revised draft ran once, then went through independent source-first reviews with two versions of the instructions. The results below use the later review.
+
+The two reader examples were supplied as project guidance on 16 of the vertical pages. The revised version retained both. To keep these lines from deciding the outcome, the two-way comparison gave both versions the preferred lines. The three-way comparison asked the reader to disregard these lines. The remaining scenes had no preferred examples. The automatic glossary matched all 73 manually selected spellings across the ten packets, counting each matching form once per packet. The original draft used the same terms selected manually. The second review used automatic selection.
+
+The table shows revised wins / ties / losses against `a4a7ab9`. Each reading used shuffled labels. The three-way ranking also included the alternate review of the revised draft. Only the comparison with the earlier skill is shown.
+
+| Scenes | Reading | Narration | Dialogue | Flow | Overall |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 6 vertical novel | Pair | 3 / 2 / 1 | 1 / 3 / 2 | 0 / 3 / 3 | 2 / 2 / 2 |
+| 6 vertical novel | Three-way | 6 / 0 / 0 | 3 / 1 / 2 | 3 / 0 / 3 | 5 / 0 / 1 |
+| 4 horizontal | Pair | 3 / 0 / 1 | 1 / 2 / 1 | 1 / 2 / 1 | 2 / 1 / 1 |
+| 4 horizontal | Three-way | 3 / 1 / 0 | 1 / 1 / 2 | 1 / 2 / 1 | 3 / 0 / 1 |
+
+The readings agreed more on narration than on pacing or dialogue. A separate bilingual reader checked differences between the two reviews of the same draft, flagging 11 minor concerns in the first and 10 in the second, with no material finding. Concerns included changing a developing event into a completed one and inferring a location from continued existence. This check could miss errors shared by the two versions.
+
+Three additional Japanese web novel passages by different authors were rendered vertically and run through OCR, transcription review, translation and export. All 44 printed columns were located. After compatibility normalization and whitespace removal there were 23 edits in 1,243 reference characters. Thirteen columns needed correction before translation. The blind reader preferred the revision for a third-person scene, tied a childhood recollection and chose the earlier version for a comic first-person boast. The reviewers were models from the same family. These small samples do not establish a general reader preference.
+
+All compared translations passed their coverage, receipt and export checks. A separate local edition included 41 editorial changes and two whitespace-only scene breaks verified on the printed pages. All five sample EPUBs passed EPUBCheck. These changes were excluded from the scores.
+
+### Action and quiet scenes
+
+Two fights had been harder to follow in Chinese. A fresh draft and review of those scenes and two quieter controls used the new action guidance and the optional compact review display. These 16 vertical pages are a subset of the 24 above. All 331 source references and 267 groups passed review and export. One blind ranking preferred the pacing of the retest over the preceding revision in both fights, tied one quiet scene and preferred the preceding revision in the other. A reviewer still had trouble following which portion of a moving object performed each action. The final guidance calls for consistent verbs and measure words when an object divides.
+
+A bilingual check of the same four scenes found three minor concerns in `a4a7ab9`, two in the first revision, and four minor concerns plus one material ambiguity in the retest. Inserting a pronoun where Japanese omitted the subject suggested the same person had returned despite a change of identity. The guide now checks what the next sentence reveals before supplying a subject. A fresh review of the same four-page draft caught the pronoun without a hint about the passage. It still left the division of the moving object unclear. This was a targeted check on a known failure. A structurally valid export can still have translation errors.
+
+### Follow-up costs
+
+These are single runs. As in the first study, counts sum draft and review worker records, exclude judges, OCR and export, and include reasoning in output. Times can overlap. The first row is a subset of the second. The reused runs differed in instructions and note taking.
+
+| Pages | Fresh + output, prior → revised | Cached input, prior → revised | Worker seconds, prior → revised |
+| --- | ---: | ---: | ---: |
+| 8 new vertical novel | 100,607 → 90,811 | 1,092,919 → 911,582 | 499 → 479 |
+| All 24 vertical novel | 281,925 → 278,996 | 2,574,718 → 3,121,922 | 1,339 → 1,395 |
+| 4 horizontal web | 61,272 → 77,218 | 401,096 → 822,118 | 247 → 389 |
+| 3 new vertical web | 45,912 → 42,277 | 354,231 → 413,186 | 266 → 234 |
+
+The two fresh comparisons used fewer uncached input plus output tokens and fewer worker seconds. Across all 24 novel pages the token reduction was 1.0% and worker time increased 4.1%. The horizontal runs cost more. The results do not demonstrate a uniform speedup.
+
+On the 16-page retest, model calls fell from 52 to 42 against `a4a7ab9`. Fresh input plus output fell from 191,627 to 188,013 and cached input from 1,851,190 to 1,433,100. Worker time rose from 917 to 942 seconds. The retest changed both instructions and presentation, so these figures cannot isolate the effect of compact formatting.
+
+On the 338-page project, the optional compact source and draft review displays reduced the combined `o200k_base` count from 512,909 to 452,203 tokens (11.8%). Re-expanding the displayed prefixes reproduced both original views exactly for all 83 packets. The project had 76 glossary entries. Showing all canonical terms and project guidance once took 803 tokens. Selecting by passage averaged 129 tokens per packet (10,702 across 83 packets, 791 matched forms). Savings depend on what the caller already sends. Strict validation matched the previous checkpoint and file count. Median times in six alternating runs were 1.823 s and 1.746 s.
+
+All 169 regression tests and the skill validator passed. With site packages disabled the runner reported 62 tests, including five skipped image modules.
+
+### Reading quality in the first trial
 
 The paired runs covered **40 logical pages in 18 scenes**. Twenty-six pages came from vertical Japanese light novels in three volumes of the same series. Eight more were vertical browser renderings with ruby from two Aozora texts. Six were horizontal screenshots. Each path covered 27,844 Japanese characters in the initial corrected ledgers, 900 source references and 635 aligned groups. Each pair used the same pages, Japanese and glossary. Drafting and review used independent model contexts. Both paths went through numbered coverage, review against the original images, receipt publication, complete validation and EPUB export.
 
