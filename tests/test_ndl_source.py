@@ -85,6 +85,235 @@ class NDLSourceTests(unittest.TestCase):
         fidelity_review.publish(manifest, output, [directory])
         return output
 
+    def test_bundled_spread_preserves_order_pixels_and_draft_separation(self):
+        self.run_import()
+        pages = self.root / "originals"
+        profile = self.root / "editorial.json"
+        save_json(profile, {**read_json(profile), "register": "读者指定的译例"})
+        context = self.root / "context.json"
+        save_json(context, {"chapter": "夜明け"})
+        marker = self.root / "ledger.json"
+        prepare = [sys.executable, "-B", translation_batch.__file__, "prepare", marker,
+                   "--unit", "u01", "--bundle", pages, "--rows", "--context", context,
+                   "--editorial-profile", profile, self.map_path(), self.map_path("p00013")]
+        task = json.loads(subprocess.check_output(prepare))
+        self.assertIn("读者指定的译例", task["text"])
+        self.assertIn("夜明け", task["text"])
+        self.assertIn("004 彼は嗚咽をこらえた。", task["text"])
+        self.assertEqual([Path(p).stem.split("-")[0] for p in task["images"]], ["p00012", "p00013"])
+        for path, color in zip(task["images"], [(0, 0, 255), (255, 255, 255)]):
+            with Image.open(path) as page:
+                self.assertEqual(page.size, (100, 120))
+                self.assertEqual(page.getpixel((50, 15)), color)
+        response = self.root / "rows.txt"
+        response.write_text(translation_batch.batch_marker(read_json(marker)) +
+                            "\n001-002 清晨静悄悄的。他强忍着呜咽。\n003-004 原文重复。", encoding="utf-8")
+        staged = self.root / "reviewed" / "b.json"
+        subprocess.check_output([sys.executable, "-B", translation_batch.__file__, "commit",
+                                 "--rows", marker, response, staged])
+        _, _, manifest = self.project()
+        data = read_json(manifest)
+        data["batches"][0]["path"] = "reviewed/b.json"
+        save_json(manifest, data)
+        packet = self.root / "review" / "b01"
+        command = [sys.executable, "-B", fidelity_review.__file__, "prepare", manifest,
+                   "b01", packet, "--bundle", pages, "--context", context]
+        source = json.loads(subprocess.check_output(command))
+        self.assertEqual(source["images"], task["images"])
+        self.assertEqual(source["text"], fidelity_review.preview(packet, compact=True))
+        self.assertNotIn("读者指定的译例", str(source))
+        self.assertNotIn("强忍", str(source))
+        draft = fidelity_review.preview(packet, draft=True, compact=True)
+        self.assertIn("读者指定的译例", draft)
+        self.assertIn("强忍", draft)
+        self.assertEqual(source, json.loads(subprocess.check_output(command)))
+        self.image.write_bytes(b"stale")
+        for cmd in (prepare, command):
+            result = subprocess.run(cmd, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(result.stdout)
+
+    def test_targeted_zoom_resolves_alias_and_keeps_native_evidence(self):
+        self.run_import()
+        ledger = self.root / "ledger.json"
+        save_json(ledger, translation_batch.prepare([self.map_path()], root=self.root, unit="u01"))
+        command = [sys.executable, "-B", inspect_source.__file__, "show", ledger, "--block", "002"]
+        native = json.loads(subprocess.check_output(command))
+        path = Path(native["image"])
+        image_bytes = path.read_bytes()
+        sidecar = path.with_suffix(".json").read_bytes()
+        result = json.loads(subprocess.check_output(command + ["--zoom", "3"]))
+        view = Path(result.pop("zoom"))
+        self.assertEqual(result, native)
+        self.assertEqual(result["text"][0]["text"], self.lines[1]["text"])
+        self.assertEqual(view.parent, path.parent / "display")
+        self.assertFalse(view.with_suffix(".json").exists())
+        with Image.open(view) as enlarged, Image.open(path) as crop:
+            self.assertEqual(enlarged.size, (crop.width * 3, crop.height * 3))
+            self.assertEqual(enlarged.resize(crop.size, Image.Resampling.NEAREST).tobytes(), crop.tobytes())
+        self.assertEqual(path.read_bytes(), image_bytes)
+        self.assertEqual(path.with_suffix(".json").read_bytes(), sidecar)
+        for opts in (["--zoom", "5"], ["--full-page", "--zoom", "2"]):
+            self.assertNotEqual(subprocess.run(command + opts, capture_output=True).returncode, 0)
+        path.write_bytes(b"stale")
+        with self.assertRaisesRegex(ValueError, "Crop changed"):
+            inspect_source.zoom_view(native, 3)
+
+    def test_bundle_flags_only_in_scope_wide_gaps_without_marking_a_break(self):
+        lines = [{"text": f"第{i}列。", "box": [x, 10, x + 6, 100], "order": i}
+                 for i, x in enumerate([90, 80, 70, 60, 30, 20, 10])]
+        self.run_import(lines)
+        source = self.map_path()
+        for start, stop, expected in [(1, 7, "005"), (2, 5, "004"), (5, 7, "001"), (6, 7, None), (1, 4, None)]:
+            ledger = self.root / f"ledger-{start}-{stop}.json"
+            command = [sys.executable, "-B", translation_batch.__file__, "prepare", ledger,
+                       "--unit", "u01", "--rows", "--first-block", str(start), "--last-block", str(stop),
+                       "--bundle", self.root / "pages", source]
+            view = json.loads(subprocess.check_output(command))["text"]
+            self.assertEqual(read_json(ledger), translation_batch.prepare(
+                [source], root=self.root, unit="u01", first_block=start, last_block=stop))
+            self.assertNotIn("!break", view)
+            self.assertEqual("check the previous batch" in view, start == 5)
+            if expected:
+                self.assertIn(f"wide gaps before {expected}", view)
+            else:
+                self.assertNotIn("wide gaps", view)
+        ledger = read_json(self.root / "ledger-1-7.json")
+        response = translation_batch.batch_marker(ledger) + "\n001-004 开头。\n005-007 后文。"
+        batch = translation_batch.checked_batch(ledger, response, root=self.root, rows=True)
+        save_json(self.root / "text.json", batch)
+        manifest = self.root / "draft.json"
+        save_json(manifest, {"batches": [{"id": "b1", "section": "s1", "title": "一", "path": "text.json"}]})
+        review = json.loads(subprocess.check_output([
+            sys.executable, "-B", fidelity_review.__file__, "prepare", manifest, "b1",
+            self.root / "review", "--bundle", self.root / "pages"]))
+        self.assertIn("wide gaps before p00012-l0005", review["text"])
+        self.assertNotIn("后文。", review["text"])
+        self.assertNotIn("wide gaps", (self.root / "review/source.json").read_text(encoding="utf-8"))
+
+    def test_wide_gap_hint_needs_regular_vertical_body_columns(self):
+        def gaps(boxes):
+            lines = [{"id": str(i), "type": "本文", "bbox": box} for i, box in enumerate(boxes)]
+            doc = {"lines": lines, "passages": [{"lines": [line["id"]], "id": line["id"]} for line in lines]}
+            return inspect_source.wide_column_gaps(doc)
+
+        columns = [[x, 10, x + 10, 100] for x in (150, 130, 110, 90, 50, 30, 10)]
+        self.assertEqual(gaps(columns), [("3", "4")])
+        self.assertEqual(gaps(columns[::-1]), [])
+        self.assertEqual(gaps([[x, y, x + 80, y + 8] for x, y, _, _ in columns]), [])
+        self.assertEqual(gaps(columns[:4]), [])
+        self.assertEqual(gaps([None] * 7), [])
+        self.assertEqual(gaps([[x, 10, x + 5, 95] for x in (200, 197, 180, 152, 90, 80, 61)]), [])
+
+    def test_bundle_keeps_a_printed_divider_with_its_own_supplement_reference(self):
+        self.run_import()
+        supplement = self.root / "marker.txt"
+        supplement.write_text("※", encoding="utf-8")
+        ledger = self.root / "ledger.json"
+        task = json.loads(subprocess.check_output([
+            sys.executable, "-B", translation_batch.__file__, "prepare", ledger, "--unit", "u01",
+            "--bundle", self.root / "pages", "--rows", supplement, self.map_path()]))
+        self.assertEqual(len(task["images"]), 1)
+        self.assertIn("001 ※", task["text"])
+        data = read_json(ledger)
+        response = translation_batch.batch_marker(data) + "\n001 ※\n002-003 清晨静悄悄的。他强忍着呜咽。"
+        batch = translation_batch.checked_batch(data, response, root=self.root, rows=True)
+        marker, prose = batch["units"][0]["blocks"]
+        self.assertEqual(marker["target"], ["※"])
+        self.assertEqual(marker["source_refs"][0]["file"], "marker.txt")
+        self.assertEqual(len(prose["source_refs"]), 2)
+
+    def test_margin_bundle_retains_complete_evidence_and_reuses_it_for_review(self):
+        image = Image.new("RGB", (200, 120), "white")
+        image.paste("black", (172, 12, 183, 107))
+        image.save(self.image)
+        self.run_import()
+        _, _, manifest = self.project()
+        pages = self.root / "pages"
+        options = ["--bundle", pages, "--compact-margins"]
+        draft = json.loads(subprocess.check_output([
+            sys.executable, "-B", translation_batch.__file__, "prepare", self.root / "new.json",
+            "--unit", "u01", *options, self.map_path()]))
+        review = json.loads(subprocess.check_output([
+            sys.executable, "-B", fidelity_review.__file__, "prepare", manifest, "b01",
+            self.root / "packet", *options]))
+        self.assertEqual(draft["margins"], review["margins"])
+        self.assertEqual(draft["images"], review["images"])
+        full = Path(review["margins"]["p00012"]["original"])
+        self.assertEqual(list(pages.glob("*.png")), [full])
+        self.assertTrue(full.with_suffix(".json").is_file())
+        with Image.open(full) as original, Image.open(draft["images"][0]) as display:
+            self.assertEqual(original.size, (100, 120))
+            self.assertEqual(display.size, (64, 120))
+            self.assertEqual(display.getpixel((36, 20)), (0, 0, 0))
+        packet = read_json(self.root / "packet" / "source.json")
+        self.assertEqual(packet["pages"][0]["image"], "spread.png")
+        self.assertNotIn("view.png", json.dumps(packet))
+
+    def test_replay_preserves_packet_dependencies_and_repairs_text_projection(self):
+        self.run_import()
+        ocr_images.batch(self.index, self.output, import_dir=self.imports)
+        path = self.map_path()
+        # A reviewer may have saved the same map with a different field order.
+        path.write_bytes(json.dumps(read_json(path), ensure_ascii=False, sort_keys=True).encode('utf-8'))
+        before = path.read_bytes()
+        projection = path.with_suffix('.txt')
+        plain = projection.read_bytes()
+        projection.write_bytes(b'stale')
+        _, _, manifest = self.project()
+        directory = self.root / 'packet'
+        packet_id = fidelity_review.prepare(manifest, 'b01', directory)
+        with patch.object(ocr_images, 'save_json', wraps=save_json) as reports:
+            result = ocr_images.batch(self.index, self.output, import_dir=self.imports)
+        self.assertEqual(reports.call_count, 1)
+        self.assertEqual(read_json(self.output / 'ocr-results.json')['pages'], result)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(projection.read_bytes(), plain)
+        packet = read_json(directory / 'source.json')
+        receipt = fidelity_review.stage(manifest, directory, dict(
+            packet=packet_id, checked=packet['group_order'], screenshots=['p00012'], unresolved=[], edits=[]))
+        self.assertEqual(receipt['edits'], [])
+        # JSON true and 1 compare equal in Python, but are distinct map values.
+        changed = read_json(path)
+        changed['schema_version'] = True
+        save_json(path, changed)
+        ocr_images.batch(self.index, self.output, import_dir=self.imports)
+        self.assertIs(type(read_json(path)['schema_version']), int)
+
+    def test_source_status_summary_counts_only_current_maps_and_surfaces_failures(self):
+        self.run_import()
+        report = self.output / 'ocr-results.json'
+        command = [sys.executable, '-B', inspect_source.__file__, 'status', str(report), '--summary']
+        clean = json.loads(subprocess.check_output(command))
+        self.assertEqual(clean['maps'], 2)
+        self.assertEqual(clean['coverage']['included'], 4)
+        self.assertEqual(clean['issues'], {'formatting_untrusted': 2})
+        self.assertEqual(clean['pending'], {})
+        # A stale report must not mask changes or replace actual line counts.
+        data = read_json(report)
+        data['pages'][0]['coverage']['included'] = 999
+        data['pages'] += [{'id': 'p14', 'status': 'pending'}, {'id': 'p15', 'status': 'failed', 'detail': 'error'}]
+        save_json(report, data)
+        self.map_path('p00013').unlink()
+        current = json.loads(subprocess.check_output(command))
+        self.assertEqual(current['coverage']['included'], 2)
+        pending = current['pending']
+        self.assertEqual(pending['failed']['first'], {'id': 'p15', 'detail': 'error'})
+        self.assertEqual(pending['pending']['first']['id'], 'p14')
+        self.assertIn('p00013', pending['unavailable']['first']['source'])
+        path = self.map_path()
+        full = inspect_source.status(path)
+        page = full['pages'][0]
+        page['review'] = [{'id': 'a'}, {'id': 'b'}]
+        page['stale_reviews'] = ['missing']
+        page['issues'].append({'code': 'invalid_block', 'blocking': True})
+        page['figures'] = [{'id': 'f1', 'status': 'accepted'}, {'id': 'f2', 'status': 'candidate'}]
+        pending = inspect_source.status_summary(full)['pending']
+        self.assertEqual(pending['lines']['count'], 2)
+        self.assertEqual(pending['stale_reviews']['first']['id'], 'missing')
+        self.assertEqual(pending['blocking_issues']['first']['code'], 'invalid_block')
+        self.assertEqual(pending['figures']['first']['id'], 'f2')
+
     def test_prepare_optionally_enforces_screening_before_writing_a_ledger(self):
         self.run_import()
         source = self.map_path()
@@ -679,6 +908,27 @@ class NDLSourceTests(unittest.TestCase):
         inspect_source.review_line(path, key, image=renewed, reason="Verified new line")
         self.assertFalse(source_document(path)["stale_reviews"])
 
+    def test_pages_cli_returns_ordered_verified_images_and_repairs_stale_crops(self):
+        self.run_import()
+        paths = [self.map_path(page) for page in ('p00013', 'p00012')]
+        command = [sys.executable, '-B', inspect_source.__file__, 'pages', *map(str, paths)]
+        result = json.loads(subprocess.check_output(command, encoding='utf-8'))
+        self.assertEqual([r['page'] for r in result], [p.stem for p in paths])
+        image = Path(result[0]['image'])
+        original = image.read_bytes()
+        with patch.object(inspect_source, 'save_atomic', side_effect=AssertionError('rewrote valid evidence')):
+            record = inspect_source.evidence(paths[0], full_page=True)
+        self.assertEqual(record['image'], str(image))
+        # Even a matching sidecar file hash cannot turn the other page into this one.
+        image.write_bytes(Path(result[1]['image']).read_bytes())
+        record['evidence_sha256'] = inspect_source.file_digest(image)
+        save_json(image.with_suffix('.json'), record)
+        self.assertEqual(json.loads(subprocess.check_output(command, encoding='utf-8')), result)
+        self.assertEqual(image.read_bytes(), original)
+        Image.new('RGB', (200, 120), 'red').save(self.image)
+        with self.assertRaisesRegex(ValueError, 'capture changed'):
+            inspect_source.evidence(paths[0], full_page=True)
+
     def test_old_line_crop_cannot_review_moved_ocr_line(self):
         self.run_import()
         path = self.map_path()
@@ -852,6 +1102,42 @@ class NDLSourceTests(unittest.TestCase):
         self.assertEqual(runner.call_count, 1)
         self.assertEqual([row["status"] for row in rows], ["recognized", "recognized"])
 
+    def test_adjacent_text_pages_share_a_decode_but_check_the_actual_bytes(self):
+        with patch.object(Image, "open", wraps=Image.open) as opened:
+            self.run_import()
+        self.assertEqual(opened.call_count, 1)
+        right, left = [read_json(self.map_path(page))["source"] for page in ("p00012", "p00013")]
+        self.assertNotEqual(right["pixel_digest"], left["pixel_digest"])
+        cache = {}
+        page = Page("p1", self.image, "text", [0.5, 0, 1, 1])
+        first, identity = page_image(page, frame_cache=cache)
+        first.close()
+        second, same = page_image(page, frame_cache=cache)
+        self.assertEqual(identity, same)
+        self.assertEqual(second.getpixel((50, 50)), (0, 0, 255))
+        second.close()
+        Image.new("RGB", (200, 120), "red").save(self.image)
+        protected = Page("p2", self.image, "text", [0, 0, 0.5, 1], identity["image_sha256"])
+        with self.assertRaisesRegex(ValueError, "capture bytes changed"):
+            page_image(protected, frame_cache=cache)
+        fresh, changed = page_image(page, frame_cache=cache)
+        self.assertEqual(fresh.getpixel((50, 50)), (255, 0, 0))
+        self.assertNotEqual(changed["image_sha256"], identity["image_sha256"])
+        self.assertEqual(len(cache), 1)
+
+    def test_changed_spread_during_inference_cannot_publish_text_maps(self):
+        def engine(_python, inputs, results, **_kwargs):
+            for file in inputs.glob("*.png"):
+                native(results / file.stem, lines=self.lines)
+            Image.new("RGB", (200, 120), "red").save(self.image)
+            return {"returncode": 0, "detail": ""}
+        with patch.object(ocr_images, "runtime_fingerprint", return_value={"version": "2.0.0"}), \
+                patch.object(ocr_images, "run_engine", side_effect=engine):
+            rows = ocr_images.batch(self.index, self.output)
+        self.assertEqual([r["status"] for r in rows], ["failed", "failed"])
+        self.assertTrue(all("changed during OCR" in r["detail"] for r in rows))
+        self.assertFalse(any(self.map_path(p["id"]).exists() for p in rows))
+
     def test_targeted_import_cli_succeeds_and_keeps_full_inventory_report(self):
         native(self.imports / "p00012", lines=self.lines)
         script = Path(ocr_images.__file__)
@@ -869,6 +1155,29 @@ class NDLSourceTests(unittest.TestCase):
         changed[0]["order"], changed[1]["order"] = 1, 0
         self.run_import(lines=changed)
         self.assertTrue(validate.read_project(manifest).source_issues)
+
+    def test_horizontal_hint_reuses_raw_screen_but_follows_current_text(self):
+        sentence = '港の古い切符売り場には、藍色の小旗が六本並ぶ。'
+        lines = [{'text': sentence, 'box': [4, 5 + i * 16, 96, 9 + i * 16], 'order': i}
+                 for i in range(5)]
+        lines[3]['text'] = '港の古い切符売り場には。'
+        lines[4]['text'] = 'OPEN'
+        self.run_import(lines=lines)
+        path = self.map_path()
+        cache = self.root / 'cache'
+        original = source_screen.screen([path], cache)
+        self.assertFalse(original['summary']['ready'])
+        alert, = original['attention']
+        self.assertEqual(alert['reason'], 'full_page_review_required')
+        self.assertEqual(alert['short_rows'], ['p00012-l0004'])
+        crop = inspect_source.evidence(path, full_page=True)
+        inspect_source.review_line(path, 'p00012-l0004', after=sentence, image=Path(crop['image']),
+                                   reason='Synthetic recovered clause', expected_text=lines[3]['text'])
+        current = source_screen.screen([path], cache, cached_only=True)
+        self.assertEqual(current['summary']['cached_pages'], 1)
+        self.assertFalse(current['summary']['ready'])
+        self.assertNotIn('short_rows', current['attention'][0])
+        self.assertEqual(current['attention'][0]['reason'], 'full_page_review_required')
 
     def test_horizontal_ruby_association_is_preserved(self):
         self.run_import(lines=[{"text": "魔法の名前", "box": [10, 40, 90, 55]}],

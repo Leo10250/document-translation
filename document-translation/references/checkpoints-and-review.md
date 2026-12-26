@@ -10,20 +10,51 @@ On resume, reopen the saved work files and validate the accepted prefix. Reconci
 
 Preserve an existing project's validated contract when resuming it. Confirm its scope and next anchor, run the project's validator, and continue with its existing format and build tools. The optional manifest below is for new projects and deliberate migrations. If migrating, compare source order, reviewed text, and figure placement against a known-good export before switching.
 
+For routine checks of the portable manifest, run `python -B <skill-dir>/scripts/validate.py MANIFEST --summary`. It runs full validation and shows progress, the first uncovered reference, counts and first findings. Check `first_uncovered_source` even when `next_unit` is empty. Omit `--summary` to save the full report locally and query relevant issues by unit or source. Use `--require-complete` for a finished book.
+
 ## Prepare and validate numbered prose
 
 For an image-backed batch, assemble consecutive original-resolution logical pages and their ordered current source-map passages with stable IDs and dispositions. Include structural issues, [screen warnings](ingest-and-ocr.md#targeted-evidence-and-persistent-review), and figure candidates. Supply the chapter, exact start anchor and tentative end anchor, relevant glossary entries, a short adjacent excerpt of accepted Japanese and Chinese, and any continuity decisions that bear on the passage.
 
 Start around four to five pages for chapters of any length. Shorten the batch for dense artwork, small print, complex layout or limited context. Extend to a natural stopping point when practical. Read the images and passages together while drafting, and save consequential OCR repairs, verified source supplements and artwork decisions as you go. Reading can begin from the maps even if unresolved structural issues prevent ledger preparation. Hold the affected material until the source content and order can be established.
 
+### Bundle a scene
+
+For reviewed source maps, use the following from the project directory. Supply the maps in reading order. `context.json` is optional, for example a short chapter anchor or preceding exchange. A manual `glossary` there takes precedence over automatic term selection.
+
+```text
+python -B <skill-dir>/scripts/translation_batch.py prepare ch01b01.json --unit ch01b01 --rows --editorial-profile editorial.json --context context.json --bundle pages --compact-margins ocr/source/p00014.json ocr/source/p00015.json
+python -B <skill-dir>/scripts/translation_batch.py commit ch01b01.json ch01b01.txt drafts/ch01b01.json --rows
+```
+
+Both translation and [review](fidelity-review.md#review-a-source-linked-draft-batch) `prepare --bundle pages` return UTF-8 JSON. Parse it inside the tool that opens images. In one request show `guide` once per role, `text` for this scene and every image at its native resolution in `images` order. The paths are absolute. When handing off work, save the JSON locally and supply only the relevant bundle, working directory and script path. Keep the packet files, complete pages and hashes on disk. If a tool truncates the response, split the display at page boundaries and check the join.
+
+For ordinary vertical prose `--compact-margins` shortens repeated white side margins in display copies only. It keeps the outer four pixels on each side, all distinct columns and all interior spacing. `margins` lists the original page and omitted counts by page ID. Use the full pages for art, spatially meaningful margins, geometry, disputed readings and evidence. Omit the flag for the complete display. Bundles require Pillow.
+
+Check any wide column gap flagged in the bundle against the image. The drafting view gives the next numbered alias and the review view gives the passage ID. Look for missing print or art before marking a scene break. If the batch starts at a gap, check whether the preceding batch already covered a divider. The hint uses regular spacing within one page and can miss breaks at page turns.
+
+Write and check the scene together when possible. With `--rows` the response starts with the exact `!batch` line and uses `001 译文`, `002-003 合译`, `+ 另起一段`, `004 !break 下一场` or `005 !skip 重复页眉`. See the [drafting guide](draft-scene.md). Use the same flag on commit. Fix a failed row in the saved response and retry. The two formats produce the same checked blocks.
+
+While editing, `translation_batch.py check LEDGER RESPONSE --rows` checks coverage and source revisions without writing a batch. A finished response can go straight to `commit`, which repeats those checks and stages a draft. Use a new output path for changed drafts. Reopen the staged file and validate the candidate manifest before atomic publication.
+
+### Bracketed text and manual preparation
+
 Prepare the acceptance ledger after applying source decisions. Supply current source maps or accessible UTF-8 source files in verified reading order. Resolve source-map paths from an OCR report relative to that report. The helper also recognizes a normalized TXT projection's adjacent source-map JSON. Ordinary `prepare` checks the selected source references and their review status. Screen warnings guide inspection during translation.
 
 ```text
-python -B <skill-dir>/scripts/translation_batch.py prepare <ledger.json> --unit ch01b01 <first-source-map.json> <second-source-map.json>
+python -B <skill-dir>/scripts/translation_batch.py prepare <ledger.json> --unit ch01b01 --compact --editorial-profile editorial.json <first-source-map.json> <second-source-map.json>
 python -B <skill-dir>/scripts/translation_batch.py commit <ledger.json> <translation.txt> <reviewed-batch.json>
 ```
 
-Use `--first-block` for the start position in the first supplied file and `--last-block` for the end in the last. Resolve those positions after source changes. Reconcile the draft with the ledger's current passage ranges, text, revisions and order. Revisit Chinese affected by changes in meaning or context before copying the exact `!batch` line. Keep the ledger with the project. Stable page/line IDs identify source evidence. Numbered aliases belong to the current ledger. List aliases in order on their own lines, use a range for a merge and separate target paragraphs with a blank line. Use `!skip <reason>` for a verified artifact such as a running header.
+`--compact` prints each filename and starting block once, retaining every alias, passage and boundary warning. Keep the full ledger on disk. Use `--first-block` and `--last-block` to bound the first and last files. Resolve positions after corrections. Check the draft against current ranges, text, revisions and order. Revisit changes in meaning or context before copying the exact `!batch` line.
+
+The optional `--editorial-profile` adds context lines for the project's `register` and matching glossary terms. It checks the selected text across column and page breaks, includes aliases and groups preferred spellings and alternatives by verification status. Supply any additional context for an implicit name or a reading lost in OCR. Keep the `@` lines out of the translation. They leave the ledger and `!batch` line unchanged.
+
+Between katakana characters OCR may alternate `＝` and `=`. When the glossary contains only the other width, the draft and review views suggest the full name as provisional. Explicit spellings and aliases take precedence. Add verified variants to `source_aliases` to enforce them during validation.
+
+Stable page/line IDs identify evidence. Aliases belong to this ledger. List aliases in order on their own lines. Use a range for a merge, blank lines between target paragraphs and `!skip <reason>` for a verified artifact such as a running header.
+
+Check unusually wide gaps between columns against the page. Recover missed print first. For a printed scene break made with whitespace, put `!break` directly below the heading of the first translated group after the gap. This inserts a separate break block without consuming an alias. The EPUB renders it as a short horizontal rule. Preserve a printed symbol with its own source reference.
 
 ```text
 !batch <copy the value from prepare>
@@ -32,6 +63,7 @@ Use `--first-block` for the start position in the first supplied file and `--las
 A translation of two adjacent source passages.
 
 [003]
+!break
 A first target paragraph.
 
 A second target paragraph.
@@ -40,7 +72,7 @@ A second target paragraph.
 !skip Repeated running header
 ```
 
-Commit checks that every selected passage is covered once and in order, then stages one text unit with a coverage record. Identical retries reuse existing output. Place figures and scene breaks using the existing project format. Reopen the staged file and validate a candidate manifest before atomically publishing it through the single writer. Only publication advances the checkpoint.
+Commit checks that every selected passage is covered once and in order, then stages one text unit with a coverage record. Identical retries reuse existing output. Place figures using the existing project format. Reopen the staged file and validate a candidate manifest before atomically publishing it through the single writer. Only publication advances the checkpoint.
 
 End at a coherent passage or defer a trailing column into the next batch. For example, accept `ch01b01` through `p00015-l0022` and start `ch01b02` at `p00015-l0023`. Carry the deferred column's stable ID, visually checked Japanese and preceding context into the next batch. Accept the deferred material exactly once. Give the batches distinct IDs and the same manifest section and title so they assemble into one chapter.
 
@@ -152,15 +184,18 @@ Prepare each batch from the in-scope files. A bound inventory counts every parag
 
 ## Review language and layout
 
-Preserve meaning, chronology, register, point of view, ambiguity, and the author's intentional breaks. Adapt phrasing and paragraphing for the requested Chinese convention while preserving every proposition. For screenshot-backed translation, complete the [source-first fidelity review](fidelity-review.md) and publish the reviewed checkpoint before delivery. Verify source locators, batch joins, and artwork anchors. For accessible text without screenshots, check the Chinese against the Japanese text. Report verified scope, unresolved source issues and delivery status.
+Use the [scene drafting guide](draft-scene.md) for column joins, speaker turns, light novel prose and the response formats. The page bundle includes this guide. Check accessible text against the Japanese. For screenshots publish the [source-first fidelity review](fidelity-review.md) before delivery. Verify joins, locators and artwork anchors. Report scope, unresolved issues and delivery status.
 
 ## Glossary and punctuation checks
 
 Set the manifest's required top-level `"editorial_profile": "editorial.json"` to a project-relative file before drafting. Keep the same profile through handoffs. Use the series' licensed Chinese edition and anchored source passages to confirm spellings. Record the reference when approving a rendering. Carry provisional choices forward with their evidence until the concept is clear. Automated validation uses this saved profile.
 
+For fiction, save a short optional `register` string in this profile. Describe the narrator and any contrasting voices. Include one or two reader-approved examples when available. Use relevant chapter prose to infer style from supplied references. Keep the note and any quoted passages in the local project and reuse them across batches. Use invented examples in the shared skill and tests. The note guides judgment and creates no required wording or banned phrases.
+
 ```json
 {
   "schema_version": 1,
+  "register": "旁白沉静，保留人物眼中的景物变化。兄妹独处时说话随意，妹妹在外人面前仍用敬语。",
   "glossary": {
     "entries": [
       {

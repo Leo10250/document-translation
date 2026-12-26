@@ -49,7 +49,7 @@ class EditorialTests(unittest.TestCase):
     def test_configured_nested_and_spanning_dialogue(self):
         block = {"source":["扉"],"target":["「他说过『快回来』。","但他没回来。」"]}
         self.assertFalse(check_editorial(self.profile, [("ch",[block])]))
-        block["target"]=["“开门”","「唔、」","『听见了」"]
+        block["target"]=["“添炭”","「封窑、」","『釉色正好」"]
         codes={i["code"] for i in check_editorial(self.profile, [("ch",[block])])}
         self.assertEqual(codes,{"forbidden_mark","terminal_mark_in_dialogue","unexpected_closing_mark","unclosed_mark"})
 

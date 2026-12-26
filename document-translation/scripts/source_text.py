@@ -273,14 +273,20 @@ def validate_coverage(document):
         raise ValueError("Every source line needs a disposition and reason")
 
 
-def save_source(path, document):
+def save_source(path, document, *, previous=None):
     """The JSON map is authoritative. TXT is a disposable agent-facing projection."""
     validate_coverage(document)
-    saved = deepcopy(document)
-    saved["source"]["image"] = relative_path(document["source"]["image"], path.parent)
-    save_json(path, saved)
+    source = document["source"]
+    saved = {**document, "source": {**source, "image": relative_path(source["image"], path.parent)}}
+    # A prepared review binds the original JSON bytes. Replaying OCR can
+    # reconstruct figure fields in a different order without changing a value.
+    if previous is None or digest(previous) != digest(saved):
+        save_json(path, saved)
     text = "\n\n".join(p["text"] for p in document["passages"])
-    save_atomic(path.with_suffix(".txt"), (text + "\n").encode("utf-8"))
+    projection = path.with_suffix(".txt")
+    data = (text + "\n").encode("utf-8")
+    if previous is None or not projection.is_file() or projection.read_bytes() != data:
+        save_atomic(projection, data)
 
 
 def source_document(path):
@@ -344,15 +350,17 @@ def paragraphs(text):
     return [part.strip() for part in re.split(r"\n[ \t]*\n+", text.strip()) if part.strip()]
 
 
-def reference_identity(reference, root, resolved_paths=None):
+def reference_path(reference, root, cache):
+    """Resolve each source spelling once per operation, relative to its own batch."""
     filename = reference["file"]
-    if resolved_paths is None:
-        path = (root / filename).resolve()
-    else:
-        key = (root, filename)
-        if key not in resolved_paths:
-            resolved_paths[key] = (root / filename).resolve()
-        path = resolved_paths[key]
+    key = ("path", root, filename)
+    if key not in cache:
+        cache[key] = (Path(root) / filename).resolve()
+    return cache[key]
+
+
+def reference_identity(reference, root, resolved_paths=None):
+    path = reference_path(reference, root, resolved_paths if resolved_paths is not None else {})
     if "passage" in reference:
         return str(path), reference["passage"]
     return str(path), reference["block"]
@@ -362,7 +370,7 @@ def reference_issue(reference, root, cache=None):
     """Return an affected-source reason without changing any accepted translation."""
     cache = cache if cache is not None else {}
     try:
-        path = (Path(root) / reference["file"]).resolve()
+        path = reference_path(reference, root, cache)
         if "passage" in reference:
             key = ("map", path)
             if key not in cache:
@@ -397,5 +405,12 @@ def reference_issue(reference, root, cache=None):
     return None
 
 
-def rebase_references(references, old_root, new_root):
-    return [{**ref, "file": relative_path(Path(old_root) / ref["file"], new_root)} for ref in references]
+def rebase_references(references, old_root, new_root, *, paths=None):
+    paths = {} if paths is None else paths
+    result = []
+    for ref in references:
+        name = ref["file"]
+        if name not in paths:
+            paths[name] = relative_path(Path(old_root) / name, new_root)
+        result.append({**ref, "file": paths[name]})
+    return result

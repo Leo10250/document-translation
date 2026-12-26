@@ -14,7 +14,7 @@ from zipfile import BadZipFile, ZIP_STORED, ZipFile
 from editorial import check_editorial
 from review_checks import read_packet, text_blocks, verify_coverage, verify_reviewed_sources
 from source_files import digest, file_digest
-from source_text import reference_issue, source_document
+from source_text import reference_issue, reference_path, source_document
 
 
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
@@ -172,8 +172,8 @@ class Project:
     def preview_note(self):
         return f'{self.document["partial_label"]} · {self.last_locator}'
 
-    def checkpoint(self):
-        return {
+    def checkpoint(self, *, summary=False):
+        result = {
             "inventory_complete": self.document["inventory_complete"],
             "known_units": len(self.units),
             "reviewed_units": self.reviewed,
@@ -181,13 +181,34 @@ class Project:
             "last_reviewed": self.last_locator,
             "next_unit": vars(self.units[self.reviewed]) if self.reviewed < len(self.units) else None,
             "figures_in_reviewed_units": len(self.figures),
-            "source_review_required": self.source_issues,
             'source_scope': self.source_scope,
+        }
+        findings = {
+            "source_review_required": self.source_issues,
             'source_scope_issues': self.scope_issues,
             **({'fidelity_review_issues': self.fidelity_issues}
                if self.document.get('fidelity_review_required') else {}),
             'editorial_issues': self.editorial_issues,
         }
+        if not summary:
+            return result | findings
+        # The next passage can be buried under unrelated artwork or layout issues.
+        result['findings'] = {key: summarize(items) for key, items in findings.items()}
+        result['first_uncovered_source'] = next(
+            (issue['source'] for issue in self.scope_issues
+             if issue['reason'] == 'Uncovered known source passage'), None)
+        return result
+
+
+def summarize(items):
+    """Count every finding and surface the first blocker even when advice precedes it."""
+    blocking = [item for item in items if not isinstance(item, dict) or item.get('blocking', True)]
+    result = {'count': len(items), 'blocking': len(blocking)}
+    if items:
+        result['first'] = items[0]
+    if blocking and blocking[0] != items[0]:
+        result['first_blocking'] = blocking[0]
+    return result
 
 
 def parse_document(raw):
@@ -333,7 +354,7 @@ def batch_source_issues(entry, batch_data, path, cache, *, files=None):
                 require(isinstance(reference, dict) and isinstance(reference.get('file'), str),
                         f"Invalid source revision reference in {record['id']} block {number}")
                 if files is not None:
-                    files.add((path.parent / reference['file']).resolve())
+                    files.add(reference_path(reference, path.parent, cache))
                 check(reference, {"unit": record['id'], "block": number})
     for group in batch_data.get('coverage', {}).get('groups', []):
         if 'skip' in group:
@@ -464,7 +485,8 @@ def read_project(manifest, *, strict_receipts=False):
     if 'source_inventory' in raw:
         from source_inventory import audit
         try:
-            scope_issues = audit(raw['source_inventory'], manifest.parent, accepted_batches, raw.get('figures', []))
+            scope_issues = audit(raw['source_inventory'], manifest.parent, accepted_batches, raw.get('figures', []),
+                                 source_cache=source_cache)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             scope_issues = [{'reason': f'Source inventory unavailable: {exc}', 'blocking': True}]
         source_scope = 'incomplete' if scope_issues else 'complete'
@@ -538,14 +560,14 @@ def verify_section(node, section, project, *, preview_last):
 
 def verify_editorial(project):
     blocking = [issue for issue in project.editorial_issues if issue['blocking']]
-    require(not blocking, f"Resolve blocking glossary or punctuation findings: {blocking}")
+    require(not blocking, f"Resolve blocking glossary or punctuation findings: {summarize(blocking)}")
 
 
 def verify_export_ready(project):
-    require(not project.source_issues, "Source review required before export: " + str(project.source_issues))
-    require(not any(issue["blocking"] for issue in project.scope_issues),
-            "Source inventory integrity review required before export: " + str(project.scope_issues))
-    require(not project.fidelity_issues, "Fidelity review required before export: " + "; ".join(project.fidelity_issues))
+    require(not project.source_issues, f"Source review required before export: {summarize(project.source_issues)}")
+    if any(issue["blocking"] for issue in project.scope_issues):
+        raise InvalidProject(f"Source inventory integrity review required before export: {summarize(project.scope_issues)}")
+    require(not project.fidelity_issues, f"Fidelity review required before export: {summarize(project.fidelity_issues)}")
     verify_editorial(project)
 
 
@@ -605,12 +627,13 @@ def main():
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--require-complete", action="store_true")
     parser.add_argument("--epub", type=Path)
+    parser.add_argument("--summary", action="store_true", help="Show progress, counts and first findings after full validation")
     args = parser.parse_args()
     try:
         project = read_project(args.manifest)
-        if args.require_complete:
-            require(project.complete, f"Incomplete checkpoint: {json.dumps(project.checkpoint(), ensure_ascii=True)}")
-        checkpoint = project.checkpoint()
+        checkpoint = project.checkpoint(summary=args.summary)
+        if args.require_complete and not project.complete:
+            raise InvalidProject(f"Incomplete checkpoint: {json.dumps(checkpoint, ensure_ascii=True)}")
         if args.epub:
             verify_epub(args.epub, project)
             checkpoint["epub_verified"] = True

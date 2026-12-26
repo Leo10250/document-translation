@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from io import BytesIO
 import json
 import math
 from pathlib import Path
+from statistics import median
 import sys
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageOps
 
-from source_files import digest, file_digest, indexed_pages, positive_int, read_json, save_atomic, save_json
+from source_files import digest, file_digest, indexed_pages, pixel_digest, positive_int, read_json, save_atomic, save_json
 from source_text import check_evidence, contains, paragraphs, order_identity, reference_issue, refresh, relative_path, save_source, source_document
 
 
@@ -51,7 +53,11 @@ def matching_lines(document, ids=None, text=None):
 
 
 def evidence(path, *, ids=None, text=None, output=None, context=0, full_page=False, full_image=False):
-    document = checked_source(path)
+    return _crop_evidence(path, checked_source(path), ids=ids, text=text, output=output,
+                          context=context, full_page=full_page, full_image=full_image)
+
+
+def _crop_evidence(path, document, *, ids=None, text=None, output=None, context=0, full_page=False, full_image=False):
     source = document["source"]
     lines = [] if full_page or full_image else matching_lines(document, ids, text)
     if context and lines:
@@ -76,6 +82,18 @@ def evidence(path, *, ids=None, text=None, output=None, context=0, full_page=Fal
     destination = directory / filename
     if destination.resolve() == Path(source["image"]).resolve():
         raise ValueError("Evidence output would overwrite the original capture")
+    if full_page and not full_image and destination.is_file():
+        # Reuse a logical page only with the current pixels, exact crop and line list.
+        # Targeted evidence also carries mutable text and must be regenerated.
+        try:
+            record = check_evidence(document, destination)
+            if (record["bbox"] == bounds and record["lines"] == covered and record["text"] == []
+                    and record["image"] == str(destination.resolve())):
+                with Image.open(destination) as cached:
+                    if cached.mode == "RGB" and pixel_digest(cached) == source["pixel_digest"]:
+                        return record
+        except (OSError, KeyError, ValueError, TypeError):
+            pass
     with Image.open(source["image"]) as image:
         original = ImageOps.exif_transpose(image).convert("RGB")
     buffer = BytesIO()
@@ -87,6 +105,126 @@ def evidence(path, *, ids=None, text=None, output=None, context=0, full_page=Fal
               "text": [{"id": line["id"], "text": line["text"]} for line in lines]}
     save_json(destination.with_suffix(".json"), record)
     return record
+
+
+# Leave reader chrome at both edges intact, even when it is a solid line.
+MARGIN_EDGE = 4
+
+
+def margin_columns(image):
+    """Find exact repeats in white side margins. Keep frame lines and interior gaps."""
+    width, height = image.size
+    edge, pad = MARGIN_EDGE, 32
+    if width <= 2 * (pad + edge) or height <= 2 * edge:
+        return 0, 0
+    # Compare whole columns, including the toolbar/frame pixels above and below them.
+    differences = ImageChops.difference(image.crop((edge, 0, width - edge - 1, height)),
+                                        image.crop((edge + 1, 0, width - edge, height)))
+    bounds = differences.getbbox()
+    if not bounds:
+        return 0, 0
+
+    def repeated(x, count):
+        if count <= pad or image.crop((x, edge, x + 1, height - edge)).getextrema() != ((255, 255),) * 3:
+            return 0
+        return count - pad
+
+    left = repeated(edge, bounds[0] + 1)
+    right = repeated(width - edge - 1, width - 2 * edge - bounds[2])
+    return (left, right) if left + right >= width / 10 else (0, 0)
+
+
+def save_display(path, image, suffix):
+    """Keep viewing aids out of the evidence directory and its sidecar namespace."""
+    display = path.parent / "display" / path.with_suffix(suffix).name
+    buffer = BytesIO()
+    image.save(buffer, format="PNG", compress_level=1)
+    data = buffer.getvalue()
+    if not display.is_file() or display.read_bytes() != data:
+        save_atomic(display, data)
+    return str(display)
+
+
+def zoom_view(record, factor):
+    """Magnify a targeted crop without inferring new strokes or altering its coordinates."""
+    path = Path(record["image"])
+    if file_digest(path) != record["evidence_sha256"]:
+        raise ValueError("Crop changed before magnification")
+    with Image.open(path) as crop:
+        size = crop.width * factor, crop.height * factor
+        shown = crop.resize(size, Image.Resampling.NEAREST)
+        return save_display(path, shown, f".{factor}x.png")
+
+
+def margin_view(page):
+    """Make a display-only copy. Never pass the derivative as visual evidence."""
+    path = Path(page["image"])
+    with Image.open(path) as image:
+        if image.mode != "RGB" or pixel_digest(image) != page["pixel_digest"]:
+            raise ValueError(f'{page["page_id"]}: logical page pixels changed')
+        left, right = margin_columns(image)
+        if not (left or right):
+            return str(path), None
+        w, h = image.size
+        edge = MARGIN_EDGE
+        shown = Image.new("RGB", (w - left - right, h))
+        shown.paste(image.crop((0, 0, edge, h)))
+        shown.paste(image.crop((edge + left, 0, w - edge - right, h)), (edge, 0))
+        shown.paste(image.crop((w - edge, 0, w, h)), (shown.width - edge, 0))
+    return save_display(path, shown, ".view.png"), {"original": str(path), "left": left, "right": right}
+
+
+def wide_column_gaps(document):
+    """Return adjacent passage IDs separated by a possible missing vertical column."""
+    lines = {line["id"]: line for line in document["lines"]}
+    columns = []
+    for passage in document["passages"]:
+        for key in passage["lines"]:
+            line = lines[key]
+            if line["type"] == "本文" and line["bbox"]:
+                x, y, right, bottom = line["bbox"]
+                columns.append((passage["id"], (x + right) / 2, bottom - y > 3 * (right - x)))
+    if sum(tall for _, _, tall in columns) < 4:
+        return []
+    steps = [(a[0], b[0], a[1] - b[1]) for a, b in zip(columns, columns[1:])]
+    pitch = median(d for _, _, d in steps)
+    # Require a regular right-to-left run before judging an outlier by its spacing.
+    regular = sum(abs(d - pitch) <= pitch / 4 for _, _, d in steps)
+    if pitch <= 0 or regular < max(4, len(steps) * .6):
+        return []
+    return [(a, b) for a, b, d in steps if a != b and d >= 1.75 * pitch]
+
+
+def page_bundle(text, maps, directory, *, labels, review=False, compact_margins=False):
+    """Hand one scene to a multimodal caller without putting image bytes into text."""
+    pages, gaps = [], []
+    for path in maps:
+        document = checked_source(path)
+        pages.append(_crop_evidence(path, document, full_page=True, output=directory))
+        # A selection can start immediately after a gap in the middle of a page.
+        for left, right in wide_column_gaps(document):
+            if right in labels:
+                note = "" if left in labels else f" (after {left}, check the previous batch for a divider)"
+                gaps.append(labels[right] + note)
+    ids = [page["page_id"] for page in pages]
+    if not pages or len(set(ids)) != len(ids):
+        raise ValueError("Supply distinct image-backed pages for a bundle")
+    name = "review-scene.md" if review else "draft-scene.md"
+    guide = Path(__file__).resolve().parents[1] / "references" / name
+    if gaps:
+        text += "\n@ Check print for missing text, art or a scene break at wide gaps before " + ", ".join(gaps)
+    images, margins = [], {}
+    for page in pages:
+        path, info = margin_view(page) if compact_margins else (page["image"], None)
+        images.append(path)
+        if info:
+            margins[page["page_id"]] = info
+    result = {"guide": guide.read_text(encoding="utf-8"), "text": text, "images": images}
+    if margins:
+        sizes = " ".join(f'{key} {value["left"]}/{value["right"]}' for key, value in margins.items())
+        result["text"] += f"\n@ repeated white margin columns removed for display (left/right px) {sizes}"
+        result["margins"] = margins
+    return json.dumps(result, ensure_ascii=False)
 
 
 def review_line(path, line_id, *, after=None, decision="included", reason, image, expected_text=None):
@@ -286,6 +424,38 @@ def status(path):
     return {"pages": pages, "processing_failures": [row for row in value.get("pages", []) if row.get("status") in ("failed", "pending", "stale")]}
 
 
+def status_summary(report):
+    """Keep counts and a first locator per problem without repeating clean pages."""
+    coverage, figures, issues = Counter(), Counter(), Counter()
+    pending = {}
+
+    def record(key, item):
+        entry = pending.setdefault(key, {"count": 0, "first": item})
+        entry["count"] += 1
+
+    for row in report["processing_failures"]:
+        record(row["status"], {key: row[key] for key in ("id", "detail") if key in row})
+    for page in report["pages"]:
+        if "error" in page:
+            record("unavailable", page)
+            continue
+        coverage.update(page["coverage"])
+        for line in page["review"]:
+            record("lines", {"page": page["id"], **line})
+        for key in page["stale_reviews"]:
+            record("stale_reviews", {"page": page["id"], "id": key})
+        for issue in page["issues"]:
+            issues[issue["code"]] += 1
+            if issue.get("blocking"):
+                record("blocking_issues", {"page": page["id"], **issue})
+        for figure in page["figures"]:
+            figures[figure["status"]] += 1
+            if figure["status"] not in ("accepted", "rejected"):
+                record("figures", {"page": page["id"], **figure})
+    return {"maps": len(report["pages"]), "coverage": coverage, "figures": figures,
+            "issues": issues, "pending": pending}
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -298,15 +468,23 @@ def main():
     show.add_argument("--block", help="Numbered batch alias; resolves its source-map references")
     show.add_argument("--full-page", action="store_true")
     show.add_argument("--full-image", action="store_true")
+    show.add_argument("--zoom", type=int, choices=(2, 3, 4),
+                      help="Also return an enlarged display copy of a targeted selection")
     show.add_argument("--context", type=int, default=0)
     show.add_argument("--output", type=Path)
+    pages = commands.add_parser("pages", help="Prepare full-resolution logical pages in supplied reading order")
+    pages.add_argument("sources", type=Path, nargs="+")
+    pages.add_argument("--output", type=Path, help="Evidence directory, default beside each source map")
     check = commands.add_parser("status")
     check.add_argument("source", type=Path)
+    check.add_argument("--summary", action="store_true", help="Show totals and first open items across all maps")
     screening = commands.add_parser("screen", help="Find source regions to verify before translating")
     screening.add_argument("sources", type=Path, nargs="+")
     screening.add_argument("--cache", type=Path, required=True, help="Project-owned screening cache directory")
     screening.add_argument("--check", action="store_true", help="Check cached results and reviews without OCR")
     screening.add_argument("--policy", choices=("legacy", "conservative"), default="legacy")
+    screening.add_argument("--watch-name", action="append", default=[],
+                           help="Suggest one-character OCR variants of a recurring Japanese name (repeatable)")
     screening.add_argument("--tasks", action="store_true", help="Include a grouped review plan")
     screening.add_argument("--candidates", type=Path, help="Include verified short-column suggestions in tasks")
     screening.add_argument("--frames", type=Path, help="Link physical edge warnings from capture preflight")
@@ -383,7 +561,8 @@ def main():
         if args.command == "screen":
             from source_screen import screen
 
-            result = screen(args.sources, args.cache, cached_only=args.check, policy=args.policy)
+            result = screen(args.sources, args.cache, cached_only=args.check, policy=args.policy,
+                            watch_names=args.watch_name)
             if args.tasks:
                 from review_tasks import project
 
@@ -392,10 +571,19 @@ def main():
                                             if args.frames else ())
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return int(args.check and not result["summary"]["ready"])
+        if args.command == "pages":
+            images = []
+            for path in args.sources:
+                record = evidence(path.resolve(), full_page=True, output=args.output)
+                images.append({"page": record["page_id"], "image": record["image"]})
+            print(json.dumps(images, ensure_ascii=False))
+            return 0
         source = args.source.resolve()
         if args.command == "show":
             if args.context < 0:
                 raise ValueError("Context must be nonnegative")
+            if args.zoom and (args.full_page or args.full_image):
+                raise ValueError("Use --zoom on a targeted --block, --id or --text selection")
             ids = args.id
             if args.block:
                 ledger = read_json(source)
@@ -412,6 +600,8 @@ def main():
                 source = (source.parent / reference["file"]).resolve()
             result = evidence(source, ids=ids, text=args.text, output=args.output, context=args.context,
                               full_page=args.full_page, full_image=args.full_image)
+            if args.zoom:
+                result["zoom"] = zoom_view(result, args.zoom)
         elif args.command == "correct":
             doc = review_line(source, args.id, after=args.text, decision=args.decision, reason=args.reason,
                               image=args.evidence.resolve(), expected_text=args.expect_text)
@@ -443,6 +633,8 @@ def main():
             result = contact_sheets(source, args.output, columns=args.columns)
         else:
             result = status(source)
+            if args.summary:
+                result = status_summary(result)
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
         parser.exit(1, f"Source inspection failed: {exc}\n")

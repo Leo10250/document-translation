@@ -1,8 +1,65 @@
-"""Check a project's configured term spellings and target punctuation."""
+"""Read a project's prose guidance and check term spellings and punctuation."""
 
+import json
 import re
 
 from source_files import digest
+
+
+NAME_SEPARATOR = re.compile(r"(?<=[ァ-ヺー])[=＝](?=[ァ-ヺー])")
+
+
+def register_note(profile):
+    note = profile.get("register", "")
+    if not isinstance(note, str):
+        raise ValueError("The editorial register note must be text")
+    return note.strip()
+
+
+def profile_hints(profile, passages, *, include_glossary=True):
+    """Select guidance for one draft. Join columns before looking up split names."""
+    hints = {}
+    note = register_note(profile)
+    if note:
+        hints["register"] = note
+    if include_glossary and "glossary" in profile:
+        entries, matcher = glossary_matcher(profile["glossary"])
+        if matcher:
+            terms = {}
+            source = "".join(passages)
+            for match in matcher.finditer(source):
+                form = match.group()
+                _, target, accepted, _, verified, _ = entries[form]
+                status = "verified" if verified else "provisional"
+                terms.setdefault(status, {})[form] = target if len(accepted) == 1 else accepted
+            # OCR can alternate widths within katakana names. Offer the spelling as a hint
+            # without changing source text, explicit aliases or blocking glossary checks.
+            alternate = NAME_SEPARATOR.sub(lambda m: "＝" if m[0] == "=" else "=", source)
+            if alternate != source:
+                for match in matcher.finditer(alternate):
+                    original = source[match.start():match.end()]
+                    if original in entries or not NAME_SEPARATOR.search(original):
+                        continue
+                    _, target, accepted, _, _, _ = entries[match.group()]
+                    terms.setdefault("provisional", {})[original] = target if len(accepted) == 1 else accepted
+            if terms:
+                hints["glossary"] = terms
+    return hints
+
+
+def inline_json(value):
+    """Keep project context on a single physical line, including Unicode line breaks."""
+    quoted = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    for char in "\x85\u2028\u2029":
+        quoted = quoted.replace(char, f"\\u{ord(char):04x}")
+    return quoted
+
+
+def hint_lines(hints):
+    """Keep examples and terms separate from the numbered source and draft."""
+    for key in ("register", "glossary"):
+        if hints.get(key):
+            yield f"{key} {inline_json(hints[key])}"
 
 
 def words(values, name):
@@ -21,16 +78,13 @@ def pair(value, name):
     return tuple(value)
 
 
-def check_editorial(profile, sections):
-    """Return blocking issues and advice while retaining exact target locations."""
-    if not isinstance(profile, dict) or type(profile.get("schema_version")) is not int or profile["schema_version"] != 1:
-        raise ValueError("Expected an editorial profile with schema_version 1")
-    glossary = profile.get("glossary")
+def glossary_matcher(glossary):
+    """Use the same spelling, alias and longest-match rules for hints and checks."""
     if not isinstance(glossary, dict) or not isinstance(glossary.get("entries"), list):
         raise ValueError("Glossary entries must be an array")
     entries = {}
     for entry in glossary["entries"]:
-        if not isinstance(entry, dict) or entry.get("status") not in {"verified", "provisional"}:
+        if not isinstance(entry, dict) or entry.get("status") not in ("verified", "provisional"):
             raise ValueError("Each glossary entry needs a verified or provisional status")
         source = string(entry.get("source"), "Glossary source")
         target = string(entry.get("target"), f"Target for {source}")
@@ -43,8 +97,19 @@ def check_editorial(profile, sections):
         for form in forms:
             if form in entries:
                 raise ValueError(f"Duplicate glossary source form {form}")
-            entries[form] = source, target, accepted, forbidden, entry["status"]=="verified", needs_target
-    matcher = re.compile("|".join(re.escape(s) for s in sorted(entries,key=lambda s:(-len(s),s)))) if entries else None
+            entries[form] = source, target, accepted, forbidden, entry["status"] == "verified", needs_target
+    ordered = sorted(entries, key=lambda s: (-len(s), s))
+    matcher = re.compile("|".join(map(re.escape, ordered))) if entries else None
+    return entries, matcher
+
+
+def check_editorial(profile, sections):
+    """Return blocking issues and advice while retaining exact target locations."""
+    if not isinstance(profile, dict) or type(profile.get("schema_version")) is not int or profile["schema_version"] != 1:
+        raise ValueError("Expected an editorial profile with schema_version 1")
+    register_note(profile)
+    glossary = profile.get("glossary")
+    entries, matcher = glossary_matcher(glossary)
 
     exceptions = {}
     if not isinstance(glossary.get("exceptions", []), list):

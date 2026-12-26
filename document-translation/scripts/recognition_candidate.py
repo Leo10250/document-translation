@@ -1,4 +1,4 @@
-"""Opt-in long-column recovery candidate, never canonical OCR or automatic acceptance."""
+"""Opt-in line recovery candidates, never canonical OCR or automatic acceptance."""
 import argparse
 from difflib import SequenceMatcher
 import hashlib
@@ -15,7 +15,10 @@ from source_text import contains, intersection
 
 RECIPE = 'vertical-h700-aspect20-middle8pct-lowink180-v1'
 REPETITION_RECIPE = 'vertical-aspect20-middle8pct-lowink180-v1'
-SHORT_RECIPE = 'short-column-aspect20-middle8pct-lowink180-pad2-v1'
+LEGACY_SHORT_RECIPE = 'short-column-aspect20-middle8pct-lowink180-pad2-v1'
+SHORT_RECIPE = 'short-column-aspect10-middle8pct-lowink180-pad2-v1'
+COLUMN_RECIPES = (LEGACY_SHORT_RECIPE, SHORT_RECIPE)
+ROW_RECIPE = 'short-row-aspect10-middle8pct-lowink180-v1'
 
 
 def short_bounds(document, line):
@@ -32,19 +35,30 @@ def short_bounds(document, line):
 
 
 def split_eligible(width, height, *, recipe=RECIPE):
+    if recipe == ROW_RECIPE:
+        return height > 0 and width >= 10 * height
+    if recipe == SHORT_RECIPE:
+        return width > 0 and height >= 10 * width
     minimum = 700 if recipe == RECIPE else 0
     return width > 0 and height >= max(minimum, 20 * width)
 
 
 def split_row(image):
-    import numpy as np
-    ink = (np.asarray(image.convert('L')) < 180).sum(axis=1)
     middle, radius = image.height // 2, max(2, int(image.height * .08))
-    return min(range(middle-radius, middle+radius+1), key=lambda y: (ink[y], abs(y-middle), y))
+    start, stop = middle - radius, middle + radius + 1
+    width = image.width
+    band = image.crop((0, start, width, stop)).convert('L')
+    ink = band.point([1] * 180 + [0] * (256 - 180)).tobytes()
+
+    def score(y):
+        offset = (y - start) * width
+        return ink.count(1, offset, offset + width), abs(y - middle), y
+
+    return min(range(start, stop), key=score)
 
 
 def inputs(document, line_id, runtime, *, recipe=RECIPE):
-    if recipe not in (RECIPE, REPETITION_RECIPE, SHORT_RECIPE):
+    if recipe not in (RECIPE, REPETITION_RECIPE, ROW_RECIPE, *COLUMN_RECIPES):
         raise ValueError("Unknown recognition recipe")
     line = next((line for line in document['lines'] if line['id'] == line_id), None)
     if not line or line['status'] == 'excluded' or not line['bbox']:
@@ -54,8 +68,12 @@ def inputs(document, line_id, runtime, *, recipe=RECIPE):
     record = {'recipe': recipe, 'page': document['page_id'], 'line': line_id, 'bbox': line['bbox'],
             'pixel_digest': document['source']['pixel_digest'], 'image_sha256': document['source']['image_sha256'],
             'raw_key': document['raw_key'], 'raw_text': line['raw_text'], 'current_text': line['text'], 'runtime': runtime}
-    if recipe == SHORT_RECIPE:
+    if recipe in COLUMN_RECIPES:
         record["crop"] = short_bounds(document, line)
+        # Keep existing candidate identities for columns eligible before the extension.
+        x, y, right, bottom = map(int, line['bbox'])
+        if split_eligible(right - x, bottom - y, recipe=LEGACY_SHORT_RECIPE):
+            record['recipe'] = LEGACY_SHORT_RECIPE
     return record
 
 
@@ -78,14 +96,23 @@ def candidate(path, line_id, output, recognize, runtime, *, recipe=RECIPE):
         return verify(read_json(output), document, runtime, recipe=recipe)
     x, y, right, bottom = map(int, identity['bbox'])
     if not split_eligible(right-x, bottom-y, recipe=recipe):
+        if recipe == ROW_RECIPE:
+            raise ValueError('Select a horizontal row at least ten times as wide as it is tall')
+        if recipe == SHORT_RECIPE:
+            raise ValueError('Select a vertical column at least ten times as tall as it is wide')
         raise ValueError('This experimental recipe is limited to long narrow vertical columns')
     bounds = identity.get("crop") or [x, y, right, bottom]
     with Image.open(document['source']['image']) as source:
         image = ImageOps.exif_transpose(source).convert('RGB').crop(bounds)
-    row = split_row(image)
-    boxes = [[bounds[0], bounds[1], bounds[2], bounds[1]+row],
-             [bounds[0], bounds[1]+row, bounds[2], bounds[3]]]
-    crops = [image.crop((0,0,image.width,row)), image.crop((0,row,image.width,image.height))]
+    if recipe == ROW_RECIPE:
+        # Transpose only for the ink search. Read both crops in the original orientation.
+        cut = split_row(image.transpose(Image.Transpose.TRANSPOSE))
+        regions = [(0, 0, cut, image.height), (cut, 0, image.width, image.height)]
+    else:
+        cut = split_row(image)
+        regions = [(0, 0, image.width, cut), (0, cut, image.width, image.height)]
+    boxes = [[x + bounds[0], y + bounds[1], r + bounds[0], b + bounds[1]] for x, y, r, b in regions]
+    crops = [image.crop(region) for region in regions]
     full = recognize(image) if recipe == RECIPE else None
     segments = [{'bbox': box, 'pixels': digest({'size': crop.size, 'bytes_sha256': hashlib.sha256(crop.tobytes()).hexdigest()}),
                  'text': recognize(crop)} for box,crop in zip(boxes,crops)]
@@ -93,9 +120,13 @@ def candidate(path, line_id, output, recognize, runtime, *, recipe=RECIPE):
               'full_repeat': full, 'segments': segments, 'candidate': ''.join(s['text'] for s in segments),
               'acceptance': 'requires original-image review and inspect_source correct; no automatic promotion',
               'limitation': 'Can improve omissions but introduce split-boundary glyph/name errors; failed general held-out adoption gate'}
-    if recipe == SHORT_RECIPE:
+    if recipe in (*COLUMN_RECIPES, ROW_RECIPE):
+        if recipe == ROW_RECIPE:
+            record['limitation'] = 'Experimental horizontal split. Verify both halves and the join against the print.'
+        elif identity['recipe'] == SHORT_RECIPE:
+            record['limitation'] = 'Experimental shorter column. Verify both halves and the join against the print.'
         if any(not segment["text"].strip() for segment in segments):
-            raise ValueError("Short-column retry returned an empty segment")
+            raise ValueError("Line retry returned an empty segment")
         before, after = identity["current_text"], record["candidate"]
         record["changes"] = [
             {"original_span": [a,b], "original": before[a:b], "candidate": after[c:d]}
@@ -148,15 +179,26 @@ if __name__ == '__main__':
     parser.add_argument('source', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('ids', nargs='+')
-    parser.add_argument('--short-column', action='store_true', help='Offer a padded split for a previously flagged short column')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--short-column', dest='recipe', action='store_const', const=SHORT_RECIPE,
+                       help='Offer a padded split for a flagged short column')
+    group.add_argument('--short-row', dest='recipe', action='store_const', const=ROW_RECIPE,
+                       help='Offer a left-to-right split for a suspect horizontal row')
+    parser.set_defaults(recipe=RECIPE)
+    parser.add_argument('--compact', action='store_true', help='Print only the line, suggestion and review requirement')
     args = parser.parse_args()
     try:
         if not 1 <= len(args.ids) <= 8 or len(set(args.ids)) != len(args.ids):
             raise ValueError('Select 1–8 distinct lines after inspecting the source uncertainty')
+        if args.compact:
+            sys.stdout.reconfigure(encoding='utf-8')
         read, runtime = recognizer()
+        source, output = args.source.resolve(), args.output.resolve()
         for key in args.ids:
-            recipe = SHORT_RECIPE if args.short_column else RECIPE
-            result = candidate(args.source.resolve(), key, args.output.resolve(), read, runtime, recipe=recipe)
-            print(json.dumps(result, ensure_ascii=True))
+            result = candidate(source, key, output, read, runtime, recipe=args.recipe)
+            if args.compact:
+                print(f'{key} (verify against print) {result["candidate"]}')
+            else:
+                print(json.dumps(result, ensure_ascii=True))
     except (OSError, ValueError, KeyError, ImportError) as exc:
         parser.exit(1, f'Recovery candidate failed: {exc}\n')

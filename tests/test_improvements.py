@@ -19,7 +19,7 @@ import review_tasks
 import running_titles
 import source_screen
 import translation_batch
-from source_files import Page, file_digest, page_image, read_json, save_json
+from source_files import Page, file_digest, page_image, pixel_digest, read_json, save_json
 from source_text import parse_source, raw_outputs, save_source, source_document
 from ndl_fixtures import native
 
@@ -31,6 +31,96 @@ class ImprovementTests(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+
+    def test_split_uses_lowest_ink_in_middle_band_then_nearest_and_earliest(self):
+        image = Image.new('L', (10, 100), 179)
+        image.paste(255, (0, 41, 10, 42))  # Outside the middle band.
+        for y in (42, 49, 51):
+            image.paste(180, (0, y, 9, y + 1))
+        self.assertEqual(recognition_candidate.split_row(image), 49)
+        image.putpixel((9, 42), 180)
+        self.assertEqual(recognition_candidate.split_row(image), 42)
+
+    def test_margin_display_reconstructs_every_pixel_and_preserves_interior_space(self):
+        page = Image.new("RGB", (600, 340), "white")
+        page.paste("black", (0, 0, 2, 340))
+        page.paste("gray", (0, 0, 600, 1))
+        page.paste("black", (450, 25, 467, 300))
+        page.paste("black", (210, 30, 222, 250))
+        page.putpixel((103, 298), (255, 254, 255))
+        path = self.root / "page.png"
+        page.save(path)
+        original = path.read_bytes()
+        record = {"image": str(path), "page_id": "p1", "pixel_digest": pixel_digest(page)}
+        view, meta = inspect_source.margin_view(record)
+        self.assertEqual(meta, {"original": str(path), "left": 67, "right": 97})
+        with Image.open(view) as shown:
+            self.assertEqual(shown.size, (436, 340))
+            restored = Image.new("RGB", page.size)
+            restored.paste(shown.crop((0, 0, 4, 340)))
+            restored.paste(shown.crop((4, 0, 5, 340)).resize((67, 340)), (4, 0))
+            restored.paste(shown.crop((4, 0, 432, 340)), (71, 0))
+            restored.paste(shown.crop((431, 0, 432, 340)).resize((97, 340)), (499, 0))
+            restored.paste(shown.crop((432, 0, 436, 340)), (596, 0))
+            self.assertEqual(restored.tobytes(), page.tobytes())
+        Path(view).write_bytes(b"stale derivative")
+        self.assertEqual(inspect_source.margin_view(record), (view, meta))
+        with Image.open(view) as shown:
+            self.assertEqual(shown.size, (436, 340))
+        self.assertEqual(path.read_bytes(), original)
+        page.putpixel((400, 9), (255, 0, 0))
+        page.save(path)
+        with self.assertRaisesRegex(ValueError, "pixels changed"):
+            inspect_source.margin_view(record)
+
+    def test_margin_display_does_not_trim_art_or_assume_white_borders(self):
+        for size in ((1200, 700), (12, 8)):
+            page = Image.new("RGB", size, "white")
+            self.assertEqual(inspect_source.margin_columns(page), (0, 0))
+        page = Image.new("RGB", (600, 340), "gray")
+        page.paste("white", (100, 10, 505, 303))
+        self.assertEqual(inspect_source.margin_columns(page), (0, 0))
+        page = Image.new("RGB", (600, 340), "white")
+        page.putpixel((24, 50), (254, 255, 255))
+        page.putpixel((559, 0), (254, 255, 255))
+        self.assertEqual(inspect_source.margin_columns(page), (0, 0))
+
+    def test_horizontal_retry_keeps_coordinates_and_never_writes_the_source(self):
+        image = self.root / 'page.png'
+        pixels = Image.new('RGB', (500, 100), 'white')
+        pixels.paste('blue', (20, 40, 200, 60))
+        pixels.paste('red', (270, 40, 420, 60))
+        pixels.save(image)
+        _, identity = page_image(Page('p01', image, 'text', None))
+        stem = native(self.root / 'native/p01', size=(500, 100), lines=[
+            {'text': '昨日の', 'box': [20, 40, 420, 60]},
+            {'text': '夜', 'box': [10, 70, 60, 90]}])
+        xml, _, _ = raw_outputs(stem)
+        doc = parse_source('p01', identity, xml, raw_key='raw', input_box=[0, 0, 500, 100], provenance={})
+        source = self.root / 'row.json'
+        save_source(source, doc)
+        original = source.read_bytes()
+        calls = []
+
+        def recognize(crop):
+            calls.append((crop.size, crop.getpixel((crop.width // 2, 5))))
+            return '昨日の' if len(calls) == 1 else '夕暮れ'
+
+        def retry(key, read):
+            return recognition_candidate.candidate(source, key, self.root / 'retry', read, {},
+                                                   recipe=recognition_candidate.ROW_RECIPE)
+
+        result = retry('p01-l0001', recognize)
+        self.assertEqual(calls, [((200, 20), (0, 0, 255)), ((200, 20), (255, 0, 0))])
+        self.assertEqual([item['bbox'] for item in result['segments']], [[20, 40, 220, 60], [220, 40, 420, 60]])
+        self.assertEqual(result['candidate'], '昨日の夕暮れ')
+        self.assertEqual(result['changes'][0]['candidate'], '夕暮れ')
+        self.assertEqual(retry('p01-l0001', self.fail), result)
+        self.assertEqual(source.read_bytes(), original)
+        with self.assertRaisesRegex(ValueError, 'horizontal row'):
+            retry('p01-l0002', self.fail)
+        with self.assertRaisesRegex(ValueError, 'Stale'):
+            recognition_candidate.verify(result, doc, {})
 
     def test_recovery_is_distinct_cached_and_bound_to_source_runtime_and_recipe(self):
         image = self.root/'page.png'
@@ -195,6 +285,84 @@ class ImprovementTests(unittest.TestCase):
         with patch.object(source_screen, 'recognizer', return_value=(recognize, {'model': 'fixture'})):
             self.assertEqual(source_screen.screen([path], cache)['review'], result['review'])
         self.assertEqual(len(model_calls), 3)
+
+    def test_name_hints_are_optional_grouped_and_follow_current_columns(self):
+        columns = self.sample_columns()
+        columns[0]['text'] = self.BODY[:38] + 'ラピ'
+        columns[1]['text'] = 'アは、ラピアと' + self.BODY[:33]
+        path = self.mapped_page(columns)
+        cache = self.root / 'screen'
+        ordinary = source_screen.screen([path], cache)
+        self.assertNotIn('name_hints', ordinary)
+
+        def lookup(*names):
+            replay = source_screen.screen([path], cache, cached_only=True, watch_names=names)
+            self.assertEqual(replay['summary']['cached_pages'], 1)
+            self.assertEqual(replay['summary']['ready'], ordinary['summary']['ready'])
+            return replay['name_hints']
+
+        with self.assertRaisesRegex(ValueError, 'at least three'):
+            lookup('ラビ')
+        self.assertEqual(lookup('ラビア', 'ラピア'), [])
+        self.assertEqual(lookup('ラビア', 'ラピス'), [])
+        hint = {'page': 'p01', 'reading': 'ラピア', 'name': 'ラビア', 'lines': ['p01-l0001', 'p01-l0002']}
+        self.assertEqual(lookup('ラビア'), [hint])
+        page = inspect_source.evidence(path, full_page=True)
+        inspect_source.review_line(path, 'p01-l0001', after=self.BODY[:38] + 'ラビ',
+                                   image=Path(page['image']), reason='Confirmed voiced kana')
+        self.assertEqual(lookup('ラビア'), [hint | {'lines': ['p01-l0002']}])
+        self.assertEqual(source_screen.name_hints([
+            {'id': 'a', 'text': 'ラピア', 'status': 'excluded'},
+            {'id': 'b', 'text': 'はナコ二の', 'status': 'included'}], {'ラビア', 'ナコニ'}),
+            [{'reading': 'ナコ二', 'name': 'ナコニ', 'lines': ['b']}])
+
+    def test_nearly_empty_vertical_columns_get_a_visual_check_even_without_pitch(self):
+        path = self.mapped_page([
+            {'text': '「」', 'type': 'タイトル本文', 'box': [150, 20, 170, 140]},
+            {'text': '係', 'box': [120, 20, 140, 120]},
+            {'text': '何', 'box': [90, 20, 110, 43]},
+            {'text': '――。', 'box': [60, 20, 80, 130]},
+        ])
+        cache = self.root / 'screen'
+        self.assertEqual(source_screen.screen([path], cache)['review'], [])
+        report = source_screen.screen([path], cache, policy='conservative')
+        self.assertEqual([(r['id'], r['reason']) for r in report['review']],
+                         [('p01-l0001', 'sparse_column'), ('p01-l0002', 'sparse_column')])
+        page = inspect_source.evidence(path, full_page=True)
+        inspect_source.review_line(path, 'p01-l0001', expected_text='「」', after='「■■■――」',
+                                   image=Path(page['image']), reason='Printed symbols')
+        replay = source_screen.screen([path], cache, policy='conservative', cached_only=True)
+        self.assertEqual(replay['review'], report['review'][1:])
+        self.assertEqual(replay['summary']['cached_pages'], 1)
+        self.assertTrue(replay['attention'])
+
+    def test_short_column_retry_extends_only_explicit_checks_and_reuses_long_cache(self):
+        path = self.mapped_page(self.sample_columns() + [
+            {'text': self.BODY[:10], 'box': [80, 20, 100, 380]},
+            {'text': self.BODY[:6], 'box': [50, 20, 70, 210]},
+        ])
+        dest = self.root / 'candidates'
+        first, medium, small = ('p01-l0001', 'p01-l0004', 'p01-l0005')
+        old = recognition_candidate.candidate(path, first, dest, lambda _: '字', {},
+                                              recipe=recognition_candidate.LEGACY_SHORT_RECIPE)
+
+        def retry(key, read):
+            return recognition_candidate.candidate(path, key, dest, read, {},
+                                                   recipe=recognition_candidate.SHORT_RECIPE)
+
+        self.assertEqual(old, retry(first, self.fail))
+        self.assertFalse(recognition_candidate.split_eligible(
+            20, 360, recipe=recognition_candidate.REPETITION_RECIPE))
+        with self.assertRaisesRegex(ValueError, 'vertical column'):
+            retry(small, self.fail)
+        suggestion = retry(medium, lambda _: '補')
+        self.assertEqual(suggestion['candidate'], '補補')
+        self.assertEqual(suggestion['input']['crop'], [78, 18, 102, 382])
+        report = source_screen.screen([path], self.root / 'screen', policy='conservative')
+        tasks = review_tasks.project(report, candidates=dest)['tasks']
+        entry = next(t for t in tasks if t['line'] == medium)['findings'][0]
+        self.assertEqual(entry['short_column_candidate'], suggestion)
+        self.assertEqual(entry['finding']['text'], self.BODY[:10])
 
     def test_repetition_requires_five_edits_and_failed_crop_remains_queued(self):
         raw = 'あいうえおかきくけこ' * 4

@@ -10,16 +10,38 @@ Set `document.fidelity_review_required` to `true` when creating a screenshot-bac
 
 ```text
 python -B <skill-dir>/scripts/fidelity_review.py status project/manifest.json chapter-1
-python -B <skill-dir>/scripts/fidelity_review.py prepare project/manifest.json ch01b01 project/review/ch01b01 --context project/review/context.json
+python -B <skill-dir>/scripts/fidelity_review.py prepare project/manifest.json ch01b01 project/review/ch01b01 --context project/review/context.json --bundle project/pages --compact-margins
 ```
 
-Read `source.json` first. It contains page/crop locators for the original screenshots, ordered OCR columns and current source-linked Japanese. Open each logical page at original resolution. `inspect_source.py show MAP --full-page --output DIR` exports a crop and evidence record when needed. Read all printed passages in scope, including text that has no OCR column. Check adjacent page joins and distinguish headings and artwork from prose. Save concise source-first notes and any OCR uncertainties before opening `draft.json`. Then compare every group to the original meaning. Check omissions, additions, quantities, negation, subject, time, causality, repeated actions, implications, relationships, and voice. Hold a batch with unresolved material. Save visually verified OCR corrections and wholly undetected passages through the [source-review procedure](ingest-and-ocr.md#targeted-evidence-and-persistent-review). Use a fresh numbered ledger to reconcile new or reordered source IDs, then prepare a new packet. If an in-place source correction changes a prepared packet, prepare a fresh directory and recheck the affected passages before staging. Keep the previously inspected evidence and reuse the other decisions.
+Prepare the packet once the writer has finished the draft, including its last checks. If the draft changes, prepare a new packet and recheck the affected passages. Use the [bundle](checkpoints-and-review.md#bundle-a-scene) for ordinary vertical prose. It supplies the review guide, compact Japanese and all ordered logical pages together. Read these before the draft. Use `--show --compact` instead of the two bundle options for text with separate image lookup.
+
+`--show` prints the source side. On resume, use `fidelity_review.py show project/review/ch01b01`. It lists page crops, Japanese by group and stable ID, skips and neighboring context. Extra `OCR` rows show changed, excluded or unlinked readings in page order. Keep the full JSON files on disk. Open the source and all original-resolution logical pages in the batch together. Use `inspect_source.py pages MAP ...` to obtain or reuse full-page crops. Check all print in scope including missed lines, joins, headings and artwork. Before opening the draft, note only consequential readings and uncertainties by ID in a few words each. Skip plot summaries.
+
+For long batches add `--compact` to `prepare --show` or either `show` command. Apply the displayed prefixes when writing decisions. Under `@ groups u1:` and `@ lines p00014-`, the row `[3] l0008 …` means group `u1:3`, passage `p00014-l0008`. Continue the group until the next bracketed heading, even across a page turn. Skips and file references stay in full. Omit `--compact` to see every ID in full.
+
+```text
+python -B <skill-dir>/scripts/fidelity_review.py show project/review/ch01b01 --draft --compact
+```
+
+The draft view includes the profile's `register` note and matching terms as saved at preparation. A `glossary` in `--context` takes precedence over automatic selection. Keep reader examples in `register`, outside that source-side context. If the requested voice changes, prepare a fresh packet for affected work.
+
+Read the compact Chinese straight through for ordinary fiction. When alignment is hard to follow, add `--paired` to the draft command. Each `原` line joins the current Japanese passages above their Chinese group, including across page turns. Check the earlier source view for exact passage boundaries and skips. This option repeats the Japanese once. Both views require the same independent source reading and review coverage.
+
+The draft shows `!break` before a new scene. Verify the gap against the image. The break occupies a block without a source ID, so split checked ranges at the gap and use the group numbers shown. For example, a break at block 4 gives `["u1:1-3","u1:5-8"]`.
+
+Compare every numbered Chinese paragraph with the source. Check omissions, additions, quantities, negation, subject, time, causality, repeated actions, implications, relationships and voice. At a vertical page turn, read the last column and the next page's first column together. Check who finishes the sentence and where the quotation ends.
+
+Hold unresolved material. Save verified OCR corrections and wholly undetected passages through the [source-review procedure](ingest-and-ocr.md#targeted-evidence-and-persistent-review). Use a fresh numbered ledger for new or reordered source IDs. After a source change prepare a fresh packet directory and recheck affected passages before staging. Reuse unaffected decisions.
 
 For a manual supplement whose original pages are missing from the automatic packet, pass `--source-page MAP` once per page in reading order. When using this option, supply the complete ordered page set for that batch, including pages already linked by OCR.
 
-Review comprehensively and edit conservatively. Preserve faithful Chinese verbatim, including its atmosphere, cadence, vocabulary, imagery, paragraphing and character voice. Correct a demonstrable source-grounded defect with the smallest natural replacement. Keep implied subjects and uncertainty open when the Japanese does. Revise a larger span only when the source misunderstanding or a significant reading defect requires it. A smoother synonym, more conversational phrasing, shorter sentences or added explanation alone warrants leaving the original in place.
+Follow the [scene review guide](review-scene.md) for prose and source checks. The source bundle includes the guide. Match the reader's examples and the [narrative voice](draft-scene.md). For fidelity-only requests limit prose changes to calques that obscure the action, break character or force a reread. A preference for a synonym alone warrants no edit.
 
-Save a UTF-8 decision object. `checked` copies the packet's `group_order` list and `screenshots` lists every required page ID in packet order. These are records of work actually performed. Use an empty `edits` array when the translation stands. Each edit replaces one exact substring in one existing paragraph. Cite the affected `passages` inside that group by passage ID or `file#block` for a supplement. A single-reference group can omit this list. Omit an entire redundant paragraph by replacing it with an empty string. Use numbered-ledger reconciliation when the edit changes aligned block boundaries.
+Save a UTF-8 decision object. Record only work actually performed. List `checked` groups and `screenshots` page IDs in packet order. Use inclusive ranges for consecutive checked groups in one unit, e.g. `["u1:1-8","skip:9","u1:9-15"]`. List skips separately. Stage expands ranges and verifies the exact list before saving the full receipt.
+
+Use an empty `edits` array when the translation stands. Record the exact substring being replaced, its replacement and one short reason per edit. Include `paragraph` for a group with multiple target paragraphs. Remove a redundant paragraph by replacing it with an empty string. Use numbered-ledger reconciliation when the edit changes aligned block boundaries.
+
+In a compact draft `[3 ×2 ¶1]` means group 3, two source references, first target paragraph. Cite affected `passages` by ID (or `file#block` for a supplement) or by their one-based positions within that group in source order. For example `[2]` cites the second reference even across a page turn. Stage saves the expanded IDs and full source references. Omit the list only when the group has one reference.
 
 ```json
 {
@@ -28,13 +50,18 @@ Save a UTF-8 decision object. `checked` copies the packet's `group_order` list a
   "screenshots": ["p00014", "p00015"],
   "unresolved": [],
   "edits": [
-    {"block": "ch01b01:1", "paragraph": 2, "before": "从中间断成两截", "after": "从中段裂开", "passages": ["p00014-l0008"], "reason": "Japanese locates the split and gives no piece count"}
+    {"block": "ch01b01:1", "paragraph": 2, "before": "敲了三下铜锣", "after": "在台下敲响铜锣", "passages": ["p00014-l0008"], "reason": "The source specifies the location and leaves the number of strokes open"}
   ],
   "metrics": {}
 }
 ```
 
+`stage --proof` validates the proposed substitutions and prints the resulting Chinese as continuous prose. It writes neither the translated batch nor a receipt. Check the joins and voice in context, amend individual decisions as needed, then stage without `--proof`. For a single ready batch, `stage ... --publish project/manifest.reviewed.json` also runs publication and returns the resume status. For several consecutive batches, stage each and publish the group once.
+
+When a change could affect meaning, use `stage MANIFEST PACKET DECISION --proof --paired` for the same reading. After the continuous Chinese, this prints each edited group's Japanese once, followed by the proposed substitutions in application order. The paragraph number refers to the draft, including paragraphs proposed for removal. Check scope, direction, degree, tense and agency. Revert an edit if it loses a distinction. Omit both flags when staging. Unchanged groups still need the earlier source review.
+
 ```text
+python -B <skill-dir>/scripts/fidelity_review.py stage project/manifest.json project/review/ch01b01 project/review/ch01b01/decision.json --proof
 python -B <skill-dir>/scripts/fidelity_review.py stage project/manifest.json project/review/ch01b01 project/review/ch01b01/decision.json
 python -B <skill-dir>/scripts/fidelity_review.py publish project/manifest.json project/manifest.reviewed.json project/review/ch01b01
 python -B <skill-dir>/scripts/fidelity_review.py status project/manifest.reviewed.json chapter-1

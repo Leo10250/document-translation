@@ -33,7 +33,7 @@ Install Pillow and official NDLOCR-Lite v2.0.0 in an isolated Python 3.11+ envir
 ```text
 python -B <skill-dir>/scripts/ocr_images.py <capture-index.json> <ocr-directory> --python <ocr-python>
 python -B <skill-dir>/scripts/ocr_images.py <capture-index.json> <ocr-directory> --only p00012
-python -B <skill-dir>/scripts/inspect_source.py status <ocr-directory>/ocr-results.json
+python -B <skill-dir>/scripts/inspect_source.py status <ocr-directory>/ocr-results.json --summary
 ```
 
 Use the same --python environment when resuming. OCR defaults to sequential batches of 16 pages and a 600-second batch timeout, independent of the translator's working batch. Models load once per batch and inference runs only for uncached or invalid raw results. --enable-tcy is opt-in for a representative pilot. Default detector thresholds and weights come from the installed upstream v2 CLI. Do not expose an engine registry, run dual OCR, or assume a longer recognition model is more accurate.
@@ -48,7 +48,7 @@ Raw cache identity includes effective source pixels/crop, installed code and cla
 - `source/<page>.json`: authoritative current source map with line order/hierarchy, original-pixel boxes, dispositions, passage revisions, ruby regions, illustrations, and reviewed corrections.
 - `source/<page>.txt`: disposable normalized text projection. Use the JSON source map when preparing a translation ledger so revisions and review flags remain enforced.
 - `illustrations/`: lossless original-resolution candidates.
-- `ocr-results.json`: ordered processing/coverage summary. Inspection status reads current maps, including corrections made after this report was written.
+- `ocr-results.json`: ordered processing/coverage summary. Inspection status reads current maps, including corrections made after this report was written. For whole books, save the per-page OCR log locally, check the exit code and read any capture warnings on stderr. `status --summary` shows totals and the first item in each pending category. Use `status MAP` for detail or omit `--summary` to save the full report.
 
 For each translation batch, read the map's current `passages` in order, including each passage's `id`, `text`, and `status`, alongside the corresponding original-resolution logical pages. Include structural issues and illustration candidates. Keep the raw triplets for provenance and replay.
 
@@ -74,26 +74,37 @@ Full-spread imports filter lines by indexed page coordinates without attempting 
 
 ## Targeted evidence and persistent review
 
-Screen upcoming source maps and reuse the project cache across batches and sessions. Use the NDLOCR environment for any same-engine split retries.
+Screen upcoming source maps and reuse the project cache across batches and sessions. Use the NDLOCR environment for any same-engine split retries. Prepare the full-resolution reading images together in page order. `pages` prints the image paths and retains evidence sidecars on disk. It verifies existing crops before reuse.
 
 ```text
 python -B <skill-dir>/scripts/inspect_source.py screen <first-source-map.json> <second-source-map.json> --cache <screen-cache>
+python -B <skill-dir>/scripts/inspect_source.py pages <first-source-map.json> <second-source-map.json>
 ```
 
-Read both `review` and `attention` and carry relevant warnings into translation. The screen estimates character pitch on regular vertical prose and flags short text and repetition. It uses the existing long-column split recipe to narrow repetition warnings. A short-text warning survives split agreement, and ineligible or failed repetition retries remain queued. Compare candidate readings with the print when establishing the wording.
+Read both `review` and `attention` and carry relevant warnings into translation. The screen estimates character pitch on regular vertical prose and flags short text and repetition. A short-text warning survives split agreement. Ineligible or failed repetition retries remain queued. Compare candidate readings with the print when establishing the wording.
+
+For vertical novels, add `--policy conservative` to inspect disagreements and almost empty columns, including dialogue detected as title text. A `sparse_column` is at least five times as tall as it is wide with at most two recognized characters. Look for missing speech, symbols and Latin text. Preserve deliberately obscured print such as black squares. Check adjacent columns and the next page before completing a sentence. Check short headings, elongated vowels, small っ and ellipses against the print. See [the screening options](#trial-repetition-screening) for cache and retry behavior.
+
+For recurring names with uncertain OCR, add `--watch-name ミレーナ` to `screen`, repeating the option for a few relevant glossary spellings. Check `name_hints` against the page and ruby. It groups readings that differ by one character from a single watched name, including names split across columns on one page. It checks whole runs of at least three katakana or kanji, so adjacent titles, alternate spellings and page breaks can cause misses or false alarms. Hints follow current text even on cache hits and never change readiness or spelling.
 
 Read the original page and its OCR together while drafting. Pay particular attention to visible layout when pitch samples are insufficient or the layout is unsupported. A successful screen can still report `source_unavailable` or `full_page_review_required`. Hold affected material if an image is unavailable or unreadable, text is missing and unresolved, or reading order or meaning is materially ambiguous.
+
+On horizontal Japanese pages, `short_rows` in a full-page alert points to lines with less text than their width suggests. Compare the middle as well as the ends with the print. Spacing can trigger a false alarm. These hints use the current reading even on cache hits. Check the entire page regardless.
+
+For a difficult horizontal line at least ten times as wide as it is tall, try `recognition_candidate.py MAP CANDIDATES LINE --short-row --compact` with the OCR environment. Supply up to eight IDs together to reuse the recognizer. It reads two unpadded halves, left to right. Verify the join and both halves against the original before using `correct`. The full candidate stays on disk. A retry never changes the map or clears a warning.
 
 The screen cache stores derived signals and split readings keyed to source identity and recipe. Reuse it after corrections, pauses, and cache-resumed normalization. Verification records remain in the source maps.
 
 ```text
 python -B <skill-dir>/scripts/inspect_source.py show <source-map.json> --id p00012-l0002
 python -B <skill-dir>/scripts/inspect_source.py show <source-map.json> --text "suspected OCR substring" --context 1
-python -B <skill-dir>/scripts/inspect_source.py show <ledger.json> --block 002
+python -B <skill-dir>/scripts/inspect_source.py show <ledger.json> --block 002 --zoom 3
 python -B <skill-dir>/scripts/inspect_source.py show <source-map.json> --full-page
 ```
 
-Open the returned images. `show --full-page` returns an original-resolution logical page and evidence sidecar. Read the ordered passage text from the map. Reuse viewed full-page evidence when it supports the decision. Zoom with `--id` if a column or ruby is unclear, and use `--context 1` for uncertain joins. `--id` accepts several lines/passages on one page, and substring lookup can span physical lines. Use `--full-image` when the original spread is needed.
+Open the returned images. `show --full-page` returns an original-resolution logical page and evidence sidecar. Read the ordered passage text from the map. Reuse viewed full-page evidence when it supports the decision. Use `--context 1` for uncertain joins. `--id` accepts several lines/passages on one page, and substring lookup can span physical lines. Use `--full-image` when the original spread is needed.
+
+For small kana, ruby or diacritics, add `--zoom 2`, `--zoom 3` or `--zoom 4` to a targeted `--block`, `--id` or `--text` selection. Open the returned `zoom` file to see enlarged pixels. Cite the native `image` for corrections. The display copy carries no evidence coordinates.
 
 After actually viewing the evidence:
 
@@ -152,7 +163,7 @@ Use `screen MAP ... --cache CACHE --policy conservative` for the opt-in trial. I
 
 ### Short-column suggestions
 
-For a flagged narrow column, run `recognition_candidate.py MAP CANDIDATES LINE --short-column`. The candidate records the actual crop and changes from the current reading. It uses a two-pixel margin where the crop stays inside the logical page and clear of adjacent line and ruby boxes. Inspect the original with `show MAP --id LINE --context 1` and verify the whole line and its neighbors. Use `correct --expect-text` to save a decision. The suggestion does not clear the alert.
+For a suspect column at least ten times as tall as it is wide, run `recognition_candidate.py MAP CANDIDATES LINE --short-column --compact`. Give several line IDs on the same page together. This explicit retry uses a two-pixel margin where clear of page edges, neighbors and ruby. The original 20:1 limit still applies to automatic repetition retries. Inspect the print with `show MAP --id LINE --context 1` and verify the whole line, split point and neighbors. The full suggestion and crop coordinates stay on disk. Use `correct --expect-text` to record the verified reading. A retry never clears the alert.
 
 ### Grouped page review
 
