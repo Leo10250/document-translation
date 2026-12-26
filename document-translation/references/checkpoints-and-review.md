@@ -190,7 +190,7 @@ Use the [scene drafting guide](draft-scene.md) for column joins, speaker turns, 
 
 Set the manifest's required top-level `"editorial_profile": "editorial.json"` to a project-relative file before drafting. Keep the same profile through handoffs. Use the series' licensed Chinese edition and anchored source passages to confirm spellings. Record the reference when approving a rendering. Carry provisional choices forward with their evidence until the concept is clear. Automated validation uses this saved profile.
 
-For fiction, save a short optional `register` string in this profile. Describe the narrator and any contrasting voices. Include one or two reader-approved examples when available. Use relevant chapter prose to infer style from supplied references. Keep the note local and reuse it across batches. It guides judgment and creates no required wording or banned phrases.
+For fiction, save a short optional `register` string in this profile. Describe the narrator and any contrasting voices. Include one or two reader-approved examples when available. Use relevant chapter prose to infer style from supplied references. Keep the note and any quoted passages in the local project and reuse them across batches. Use invented examples in the shared skill and tests. The note guides judgment and creates no required wording or banned phrases.
 
 ```json
 {

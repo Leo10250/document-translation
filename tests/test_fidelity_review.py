@@ -51,7 +51,7 @@ class FidelityReviewTests(unittest.TestCase):
         for i, (path, m) in enumerate(zip(self.batch_paths, self.maps), 1):
             unit = f'u{i}'
             ledger = prepare([m], root=self.root, unit=unit)
-            response = batch_marker(ledger) + '\n[001]\n柱子断成了两截。\n[002]\n风声静谧。'
+            response = batch_marker(ledger) + '\n[001]\n柱子裂了三道缝。\n[002]\n风声静谧。'
             reviewed = checked_batch(ledger, response, root=self.root)
             save_json(path, rebase_batch(reviewed, self.root, path.parent))
             units.append({'id': unit, 'kind': 'text', 'locator': m.stem})
@@ -106,7 +106,7 @@ class FidelityReviewTests(unittest.TestCase):
         del published['document']['fidelity_review_required']
         save_json(self.output, published)
         batch = read_json(self.batch_paths[0])
-        batch["units"][0]["blocks"][0]["target"] = ["变了。"]
+        batch["units"][0]["blocks"][0]["target"] = ["审后擅改的译文。"]
         save_json(self.batch_paths[0], batch)
         with self.assertRaisesRegex(ValueError, "published review checkpoint changed"):
             build(self.output, self.root / 'draft.epub', allow_partial=True)
@@ -125,16 +125,16 @@ class FidelityReviewTests(unittest.TestCase):
         save_json(self.batch_paths[0], original)
         path, packet, decision = self.prepare()
         decision["edits"] = [
-            {"block": "u1:1", "before": "断成了两截", "after": "裂开了", "reason": "No count"},
+            {"block": "u1:1", "before": "裂了三道缝", "after": "出现裂纹", "reason": "No count"},
             {"block": "u1:3", "paragraph": 2, "before": "无人应答。", "after": "", "reason": "Addition"}]
         choice = path / "decision.json"
         save_json(choice, decision)
         command = [sys.executable, "-B", review.__file__, "stage", self.manifest, path, choice, "--proof"]
         before = {p: file_digest(p) for p in self.root.rglob("*") if p.is_file()}
         text = subprocess.check_output(command, encoding="utf-8")
-        self.assertEqual(text, "柱子裂开了。\n\n风声静谧。\n")
+        self.assertEqual(text, "柱子出现裂纹。\n\n风声静谧。\n")
         paired = subprocess.check_output(command + ["--paired"], encoding="utf-8")
-        self.assertEqual(paired, text + '\n[u1:1] 柱が割れていた。\n¶1 "断成了两截" → "裂开了"\n'
+        self.assertEqual(paired, text + '\n[u1:1] 柱が割れていた。\n¶1 "裂了三道缝" → "出现裂纹"\n'
                           '[u1:3] 風は静かだった。\n¶2 "无人应答。" → ""\n')
         self.assertNotEqual(subprocess.run(command[:-1] + ["--paired"], capture_output=True).returncode, 0)
         self.assertNotEqual(subprocess.run(command + ["--publish", self.output], capture_output=True).returncode, 0)
@@ -153,12 +153,12 @@ class FidelityReviewTests(unittest.TestCase):
         proof = review.stage(self.manifest, path, decision, proof=True)
         self.assertEqual(review.stage(self.manifest, path, decision, paired=True, proof=True), proof)
         decision["edits"] = [
-            {"block": "u1:1", "before": "断成了两截", "after": "从中间裂开了", "reason": "Recovered phrase"},
+            {"block": "u1:1", "before": "裂了三道缝", "after": "中间出现裂纹", "reason": "Recovered phrase"},
             {"block": "u1:1", "before": "柱子", "after": "石柱", "reason": "Context"}]
         text = review.stage(self.manifest, path, decision, paired=True, proof=True)
         self.assertEqual(text.count("柱が中央から割れていた。"), 1)
         self.assertNotIn("風は静かだった。", text)
-        self.assertIn("石柱从中间裂开了。\n风声静谧。", text)
+        self.assertIn("石柱中间出现裂纹。\n风声静谧。", text)
         self.assertEqual(text.count(" → "), 2)
         decision["edits"].append({"block": "u1:2", "before": "风声", "after": "风", "reason": "Context"})
         decision["edits"].reverse()
@@ -175,8 +175,8 @@ class FidelityReviewTests(unittest.TestCase):
         self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
         self.assertFalse(self.output.exists())
         self.assertFalse((path / "review.json").exists())
-        decision.update(checked=["u1:1-2"], edits=[{"block": "u1:1", "before": "断成了两截",
-                                                   "after": "裂开了", "reason": "No count given"}])
+        decision.update(checked=["u1:1-2"], edits=[{"block": "u1:1", "before": "裂了三道缝",
+                                                   "after": "出现裂纹", "reason": "No count given"}])
         save_json(choice, decision)
         result = json.loads(subprocess.check_output(command))
         self.assertEqual(result["edits"], 1)
@@ -260,11 +260,11 @@ class FidelityReviewTests(unittest.TestCase):
         self.assertIn('p00001-l0002 風は静かだった。', source)
         self.assertEqual(source.count('風は静かだった。'), 1 + packet['neighbors']['after'].count('風は静かだった。'))
         self.assertNotIn('风声静谧', source)
-        self.assertNotIn('断成了两截', source)
+        self.assertNotIn('裂了三道缝', source)
         self.assertNotIn('revision', source)
         save_json(path / 'draft.json', draft)
         target = review.preview(path, draft=True)
-        self.assertIn('[u1:1] 柱子断成了两截。', target)
+        self.assertIn('[u1:1] 柱子裂了三道缝。', target)
         self.assertIn('after', target)
         self.assertNotIn('柱が', target)
         draft['targets']['u1:2'][0] = '篡改'
@@ -325,7 +325,7 @@ class FidelityReviewTests(unittest.TestCase):
                       '@ lines p00002-\nl0001 柱が割れていた。\n[3] l0002 風は静かだった。', printed)
         packet = read_json(path / 'source.json')
         self.assertIn('[u1:2]\np00001-l0002 風は静かだった。\np00002-l0001 柱が割れていた。', review.preview(path))
-        change = dict(block='u1:2', before='乙', after='柱子裂开了。', reason='Restore the subject')
+        change = dict(block='u1:2', before='乙', after='柱子出现裂纹。', reason='Restore the subject')
         decision = dict(packet=packet['id'], checked=['u1:1-3'], screenshots=[m.stem for m in self.maps],
                         unresolved=[], edits=[change])
         change['passages'] = ['l0001']
@@ -356,10 +356,10 @@ class FidelityReviewTests(unittest.TestCase):
         self.correct_source()
         path, _, _ = self.prepare()
         paired = review.preview(path, draft=True, paired=True)
-        self.assertIn('原 柱が中央から割れていた。\n[u1:1] 柱子断成了两截。', paired)
+        self.assertIn('原 柱が中央から割れていた。\n[u1:1] 柱子裂了三道缝。', paired)
         self.assertIn('!break\n原 風は静かだった。\n[u1:3] 风声静谧。', paired)
         self.assertNotIn('柱が割れていた。', paired)
-        self.assertNotIn('断成了两截', review.preview(path))
+        self.assertNotIn('裂了三道缝', review.preview(path))
         self.assertEqual(read_json(self.batch_paths[0]), original)
 
     def test_compact_preview_keeps_distinct_units_in_full(self):
@@ -397,7 +397,7 @@ class FidelityReviewTests(unittest.TestCase):
 
     def test_scene_break_survives_review_and_export_without_a_phantom_source_group(self):
         ledger = prepare(self.maps[:1], root=self.root, unit='u1')
-        response = batch_marker(ledger) + '\n[001]\n柱子裂开了。\n[002]\n!break\n风很静。'
+        response = batch_marker(ledger) + '\n[001]\n柱子出现裂纹。\n[002]\n!break\n风很静。'
         draft = checked_batch(ledger, response, root=self.root)
         save_json(self.batch_paths[0], rebase_batch(draft, self.root, self.batch_paths[0].parent))
         first, packet, decision = self.prepare()
@@ -419,7 +419,7 @@ class FidelityReviewTests(unittest.TestCase):
         with ZipFile(book) as archive:
             text = ''.join(archive.read(p).decode('utf-8') for p in archive.namelist() if p.endswith('.xhtml'))
         self.assertEqual(text.count('<hr/>'), 1)
-        self.assertLess(text.index('柱子裂开了。'), text.index('<hr/>'))
+        self.assertLess(text.index('柱子出现裂纹。'), text.index('<hr/>'))
         self.assertLess(text.index('<hr/>'), text.index('风声很轻。'))
         self.assertNotIn('!break', text)
 
@@ -514,12 +514,12 @@ class FidelityReviewTests(unittest.TestCase):
         self.correct_source()
         self.assertFalse(read_project(self.manifest).complete)
         path, packet, decision = self.prepare()
-        self.assertNotIn('断成了两截', str(packet))
+        self.assertNotIn('裂了三道缝', str(packet))
         self.assertEqual(packet['sources']['u1:1'][0]['text'], '柱が中央から割れていた。')
         self.assertEqual(packet['pages'][0]['raw'][0]['raw_text'], '柱が割れていた。')
         self.assertIn('after', read_json(path / 'draft.json')['neighbors'])
-        decision['edits'] = [{'block': 'u1:1', 'before': '断成了两截',
-                              'after': '从中段裂开', 'reason': '中央から gives position and no piece count'}]
+        decision['edits'] = [{'block': 'u1:1', 'before': '裂了三道缝',
+                              'after': '中部有裂纹', 'reason': '中央から gives position and no crack count'}]
         receipt = review.stage(self.manifest, path, decision)
         self.assertEqual(receipt['edits'][0]['paragraph'], 1)
         self.assertNotIn('paragraph', decision['edits'][0])
@@ -537,7 +537,7 @@ class FidelityReviewTests(unittest.TestCase):
         self.assertEqual(self.manifest.read_bytes(), original_manifest)
         self.assertEqual(self.batch_paths[0].read_bytes(), original_batch)
         targets = review.text_blocks(read_json(self.root / receipt['result']))
-        self.assertEqual([b['target'] for b in targets.values()], [['柱子从中段裂开。'], ['风声静谧。']])
+        self.assertEqual([b['target'] for b in targets.values()], [['柱子中部有裂纹。'], ['风声静谧。']])
         self.assertEqual(read_json(self.output)['batches'][1], read_json(self.manifest)['batches'][1])
         self.assertEqual(review.publish(self.manifest, self.output, [path]), result)
 
@@ -758,8 +758,8 @@ class FidelityReviewTests(unittest.TestCase):
             decision = {'packet': receipt['packet'], 'checked': packet['group_order'],
                         'screenshots': [page['id'] for page in packet['pages']], 'unresolved': []}
             if batch == 'b1':
-                decision['edits'] = [{'block': f'{unit}:1', 'paragraph': 1, 'before': '断成了两截',
-                                      'after': '裂开了', 'reason': 'The source gives no piece count'}]
+                decision['edits'] = [{'block': f'{unit}:1', 'paragraph': 1, 'before': '裂了三道缝',
+                                      'after': '出现裂纹', 'reason': 'The source gives no crack count'}]
             save_json(path / 'decision.json', decision)
             cli('fidelity_review.py', 'stage', current, path, path / 'decision.json')
             successor = self.root / f'{batch}-cli.json'

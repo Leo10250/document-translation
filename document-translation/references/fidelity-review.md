@@ -50,7 +50,7 @@ In a compact draft `[3 ×2 ¶1]` means group 3, two source references, first tar
   "screenshots": ["p00014", "p00015"],
   "unresolved": [],
   "edits": [
-    {"block": "ch01b01:1", "paragraph": 2, "before": "从中间断成两截", "after": "从中段裂开", "passages": ["p00014-l0008"], "reason": "Japanese locates the split and gives no piece count"}
+    {"block": "ch01b01:1", "paragraph": 2, "before": "敲了三下铜锣", "after": "在台下敲响铜锣", "passages": ["p00014-l0008"], "reason": "The source specifies the location and leaves the number of strokes open"}
   ],
   "metrics": {}
 }

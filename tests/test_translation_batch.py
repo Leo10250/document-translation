@@ -52,7 +52,7 @@ class TranslationBatchTests(unittest.TestCase):
         command = [sys.executable, "-B", translation_batch.__file__, "prepare", str(path),
                    "--unit", "chapter-1", "--first-block", "2", "--last-block", "3", "--compact",
                    "--editorial-profile", str(profile), str(self.first), str(self.second)]
-        note = '旁白克制。\n[036] 「您也看见了吗？」\u2028[037] 「谁？」\u2029[038] 他说。\x85[039] 续'
+        note = '旁白克制。\n[036] 「您订的木梳呢？」\u2028[037] 「哪一把？」\u2029[038] 木匠问。\x85[039] 续'
         profile.write_text(json.dumps({"register": note, "glossary": {"entries": []}}), encoding="utf-8")
         shown = subprocess.check_output(command, encoding="utf-8").splitlines()
         self.assertEqual(shown[0], self.marker)
@@ -125,7 +125,7 @@ class TranslationBatchTests(unittest.TestCase):
         self.assertEqual(len(batch["coverage"]["locations"]), 4)
 
     def test_scene_break_preserves_aliases_and_warning_locations(self):
-        answer = self.response("[001-002]\n夜色已深。\n[003]\n!break\n「醒了？」\n「嗯。」\n[004]\n!skip 页眉")
+        answer = self.response("[001-002]\n窑火熄了。\n[003]\n!break\n「开窑吗？」\n「再晾半天。」\n[004]\n!skip 页眉")
         batch = translation_batch.checked_batch(self.ledger, answer, root=self.root)
         blocks = batch['units'][0]['blocks']
         self.assertEqual(blocks[1], {'break': True})
@@ -160,8 +160,8 @@ class TranslationBatchTests(unittest.TestCase):
 
     def test_numbered_rows_match_full_group_and_paragraph_coverage(self):
         regular = self.response(
-            "[001-002]\n天黑了。\n[003]\n!break\n「醒了？」\n\n「嗯。」\n[004]\n!skip 页眉")
-        rows = self.response("001-002 天黑了。\n003 !break 「醒了？」\n+ 「嗯。」\n004 !skip 页眉")
+            "[001-002]\n窑火熄了。\n[003]\n!break\n「开窑吗？」\n\n「再晾半天。」\n[004]\n!skip 页眉")
+        rows = self.response("001-002 窑火熄了。\n003 !break 「开窑吗？」\n+ 「再晾半天。」\n004 !skip 页眉")
         expected = translation_batch.checked_batch(self.ledger, regular, root=self.root)
         actual = translation_batch.checked_batch(self.ledger, rows, root=self.root, rows=True)
         self.assertEqual(actual, expected)
@@ -251,11 +251,11 @@ class TranslationBatchTests(unittest.TestCase):
     def test_exact_next_anchor_and_quote_boundary_are_advisory(self):
         self.assertEqual(self.ledger['next_anchor']['block'], 4)
         self.assertEqual(self.ledger['next_anchor']['text'], 'Later scope.')
-        self.first.write_text('「彼は『はい』と言った。', encoding='utf-8')
+        self.first.write_text('「箱には『青磁の小皿』とある。', encoding='utf-8')
         ledger = translation_batch.prepare([self.first], root=self.root, unit='u01')
         self.assertTrue(ledger['next_anchor']['requires_next_file'])
         self.assertEqual(translation_batch.boundary_warnings(ledger)[0]['code'], 'open_quotation')
-        ledger['passages'][0]['text'] = '「彼は『はい』と言った。」'
+        ledger['passages'][0]['text'] = '「箱には『青磁の小皿』とある。」'
         self.assertEqual(translation_batch.boundary_warnings(ledger), [])
 
     def test_dialogue_newline_warning_leaves_paragraph_semantics_unchanged(self):

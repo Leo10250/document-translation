@@ -10,8 +10,8 @@ Then read the compact Chinese draft as a scene, following the register and reade
 
 连读前后几句，先辨认是谁的声音。第三人称旁白用自然、平实的现代书面语，保留读者选定的译笔。别为求顺口改成闲谈，也别为求文雅堆叠四字词。
 
-- 旁白若像口头转述，找回原句里的视角和细节。「她将视线移向窗外」写的是视线的转移，改成「她往外瞧了瞧」还添了随意的口吻。
-- 日文略去主语时，读到下一句再决定中文是否要补。譬如原文有意让读者猜测来的是谁，一句「来了」就够了。尤其留意同一称号先后指的是谁。
+- 旁白若像口头转述，找回原句里的视角和细节。把「她垂眼细看袖口的针脚」改成「她瞅了瞅袖口」，既丢了细节，也添了随意的口吻。
+- 日文略去主语时，读到下一句再决定中文是否要补。譬如原文只写「帘后响起两声轻咳」，别急着点明是谁。尤其留意同一称号先后指的是谁。
 - 场面一快，连读几句，看能否跟上动作。谁从哪儿逼近？谁先察觉，怎么应对？换手、分合、转身前后，人物和物件的位置要接得上。别把来势和反应挤成一个长定语。原句利落的地方，保留那一拍。
 - 对白要接得住上下句。情急时的一声反问、熟人间的打趣，别润成郑重的说明。听一听称呼、停顿和话外音。
 
@@ -20,14 +20,14 @@ Then read the compact Chinese draft as a scene, following the register and reade
 - 「馬車は？」「もう手配してある」若是同伴间随口一问一答，译作「马车呢？」「叫好了。」便接得上。若是管家向主人复命，「马车已经安排妥当了。」也很合适。亲疏、身份、场合决定分寸。少用空泛的名词和多余的语气词。
 - 「来るぞ、伏せろ！」要赶在危险到来前喊完。「来了，趴下！」这一声过后，接着读对方的动作。别把短促的警告念成完整的情况说明。原文故意说得慢、客气或生硬时，保留那层意味。
 
-对照日文，尤其留意读者到这一句为止能知道什么。是看上去如此，还是确实如此？是快要发生，还是已经发生？是身不由己，还是有意为之？「追える」若只表示还能追过去，就不能断定「追得上」。「没能开口」改成「不肯开口」就多了一层用意。别让一个代词、一句解释提前揭开下文的谜底。
+对照日文，尤其留意读者到这一句为止能知道什么。是看上去如此，还是确实如此？是快要发生，还是已经发生？是身不由己，还是有意为之？「予選に出られる」只说明能参加预赛，能否出线还是未知数。把「没能赴约」改成「不肯赴约」就多了一层用意。别让一个代词、一句解释提前揭开下文的谜底。
 
 Keep fluent, faithful Chinese verbatim. Fix the smallest natural span where a reader would misunderstand, stumble, or hear the wrong voice. When two readings work, keep the existing one. Check each fix against the original for lost detail or a stronger claim.
 
 Write a single UTF-8 JSON decision per packet. Include only checks actually performed. Copy the full hash from the `packet` line into the JSON. List the checked groups and screenshot IDs in order. Expand `@ groups u1:` and `@ lines p00014-` when writing IDs. Use consecutive ranges within one unit. Split at breaks and list skips separately.
 
 ```json
-{"packet":"<full hash>","checked":["u1:1-3","skip:4","u1:4-7"],"screenshots":["p00014"],"unresolved":[],"edits":[{"block":"u1:4","before":"追上他","after":"追过去","reason":"未说明能否追上"}]}
+{"packet":"<full hash>","checked":["u1:1-3","skip:4","u1:4-7"],"screenshots":["p00014"],"unresolved":[],"edits":[{"block":"u1:4","before":"能通过预赛","after":"能参加预赛","reason":"只说明参赛资格"}]}
 ```
 
 Each `before` must occur exactly once. For `[4 ×2 ¶3]` under `@ groups u1:`, use `"block":"u1:4","paragraph":3`. The group has two source references. Cite the affected ones in `passages` by ID or by their one-based positions inside that group, e.g. `[2]` for the second or `[1,2]` for both. Count across page turns. Give one short, specific reason per edit. Use `"edits":[]` when the text stands.

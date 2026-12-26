@@ -107,7 +107,7 @@ class NDLSourceTests(unittest.TestCase):
                 self.assertEqual(page.getpixel((50, 15)), color)
         response = self.root / "rows.txt"
         response.write_text(translation_batch.batch_marker(read_json(marker)) +
-                            "\n001-002 清晨一片寂静。他强忍着呜咽。\n003-004 原文重复。", encoding="utf-8")
+                            "\n001-002 清晨静悄悄的。他强忍着呜咽。\n003-004 原文重复。", encoding="utf-8")
         staged = self.root / "reviewed" / "b.json"
         subprocess.check_output([sys.executable, "-B", translation_batch.__file__, "commit",
                                  "--rows", marker, response, staged])
@@ -216,7 +216,7 @@ class NDLSourceTests(unittest.TestCase):
         self.assertEqual(len(task["images"]), 1)
         self.assertIn("001 ※", task["text"])
         data = read_json(ledger)
-        response = translation_batch.batch_marker(data) + "\n001 ※\n002-003 清晨一片寂静。他强忍着呜咽。"
+        response = translation_batch.batch_marker(data) + "\n001 ※\n002-003 清晨静悄悄的。他强忍着呜咽。"
         batch = translation_batch.checked_batch(data, response, root=self.root, rows=True)
         marker, prose = batch["units"][0]["blocks"]
         self.assertEqual(marker["target"], ["※"])
@@ -1157,10 +1157,10 @@ class NDLSourceTests(unittest.TestCase):
         self.assertTrue(validate.read_project(manifest).source_issues)
 
     def test_horizontal_hint_reuses_raw_screen_but_follows_current_text(self):
-        sentence = '小さな駅の待合室には、誰の姿も見えなかった。'
+        sentence = '港の古い切符売り場には、藍色の小旗が六本並ぶ。'
         lines = [{'text': sentence, 'box': [4, 5 + i * 16, 96, 9 + i * 16], 'order': i}
                  for i in range(5)]
-        lines[3]['text'] = '小さな駅の待合室には。'
+        lines[3]['text'] = '港の古い切符売り場には。'
         lines[4]['text'] = 'OPEN'
         self.run_import(lines=lines)
         path = self.map_path()
