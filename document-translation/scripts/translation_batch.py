@@ -7,12 +7,13 @@ from pathlib import Path
 import re
 import sys
 
-from editorial import hint_lines, profile_hints
+from editorial import hint_lines, inline_json, profile_hints
 from source_files import digest, identifier, positive_int, read_json, save_json
 from source_text import paragraphs, reference_identity, reference_issue, rebase_references, relative_path, source_document
 
 
 HEADER = re.compile(r"\[([0-9]+)(?:-([0-9]+))?\]")
+ROW = re.compile(r"([0-9]+)(?:-([0-9]+))? (.+)")
 TERMINAL = ".?!…。！？｣」』】]"
 
 
@@ -115,17 +116,21 @@ def batch_marker(ledger):
     return f"!batch {digest(ledger)[:16]}"
 
 
-def preview(ledger, *, compact=False, profile=None):
+def preview(ledger, *, compact=False, profile=None, rows=False, context=None):
     passages = ledger["passages"]
     lines = [batch_marker(ledger)]
+    if context:
+        lines.append(f"@ context {inline_json(context)}")
     if profile:
-        hints = profile_hints(profile, (p["text"] for p in passages))
+        hints = profile_hints(profile, (p["text"] for p in passages),
+                              include_glossary="glossary" not in (context or {}))
         lines.extend(f"@ {line}" for line in hint_lines(hints))
     for number, passage in enumerate(passages, 1):
-        if compact:
+        if compact or rows:
             if number == 1 or passage['file'] != passages[number - 2]['file']:
                 lines.append(f'\n@ {passage["file"]} from block {passage["block"]}')
-            lines.append(f'[{alias(number)}] {passage["text"]}')
+            label = alias(number) if rows else f'[{alias(number)}]'
+            lines.append(f'{label} {passage["text"]}')
         else:
             location = f'{passage["file"]}, block {passage["block"]}'
             lines.extend(["", f"[{alias(number)}] {location}", passage["text"]])
@@ -138,10 +143,43 @@ def preview(ledger, *, compact=False, profile=None):
     return "\n".join(lines)
 
 
-def response_groups(response, marker):
+def response_rows(lines):
+    """One explicit alias or range per row. Continuations start new paragraphs."""
+    current = None
+    body = []
+    for line in lines:
+        if not line.strip():
+            continue
+        if line.startswith("+ "):
+            paragraph = line[2:].strip()
+            if (not current or not paragraph or body[0].startswith("!skip")
+                    or paragraph.startswith(("!break", "!skip"))):
+                raise ValueError("Use + followed by a paragraph within a translated row")
+            body.append(paragraph)
+            continue
+        match = ROW.fullmatch(line)
+        if not match or not match[3].strip():
+            raise ValueError("Expected a numbered row such as 001-002 followed by a space and text")
+        if current:
+            yield current, "\n\n".join(body)
+        current = match[1], match[2] or match[1]
+        text = match[3].strip()
+        if text.startswith("!break"):
+            if not text.startswith("!break ") or text[7:].strip().startswith(("!break", "!skip")):
+                raise ValueError("Put !break before the translation in the same row")
+            text = "!break\n" + text[7:].strip()
+        body = [text]
+    if current:
+        yield current, "\n\n".join(body)
+
+
+def response_groups(response, marker, *, rows=False):
     lines = response.strip().splitlines()
     if not lines or lines[0].strip() != marker:
         raise ValueError("Translation must start with the matching !batch line")
+    if rows:
+        yield from response_rows(lines[1:])
+        return
     current = None
     body = []
     for line in lines[1:]:
@@ -159,7 +197,7 @@ def response_groups(response, marker):
         yield current, "\n".join(body).strip()
 
 
-def checked_batch(ledger, response, *, root=None):
+def checked_batch(ledger, response, *, root=None, rows=False):
     if type(ledger.get("schema_version")) is not int or ledger["schema_version"] != 1:
         raise ValueError("Expected a version 1 source ledger")
     unit = identifier(ledger.get("unit"))
@@ -191,7 +229,7 @@ def checked_batch(ledger, response, *, root=None):
     expected = 1
     blocks = []
     groups = []
-    for (first, last), body in response_groups(response, marker):
+    for (first, last), body in response_groups(response, marker, rows=rows):
         if first not in positions or last not in positions or positions[first] > positions[last]:
             raise ValueError(f"Invalid source ID or range: [{first}-{last}]")
         start, stop = positions[first], positions[last]
@@ -282,41 +320,62 @@ def main():
     prep.add_argument("--first-block", type=positive_int, default=1)
     prep.add_argument("--last-block", type=positive_int)
     prep.add_argument("--compact", action="store_true", help="Show the locator once per source file")
+    prep.add_argument("--rows", action="store_true", help="Show compact rows without brackets")
+    prep.add_argument("--bundle", type=Path, metavar="PAGES", help="Return compact text and ordered full-page paths as JSON")
+    prep.add_argument("--compact-margins", action="store_true", help="Shorten repeated white margins in bundle views")
+    prep.add_argument("--context", type=Path, help="Show a short project context JSON object with the draft input")
     prep.add_argument("--editorial-profile", type=Path, help="Show the register note and matching glossary terms")
     prep.add_argument("--screen-cache", type=Path, help="Require cleared screening for image-backed source maps")
     prep.add_argument("--screen-policy", choices=("legacy", "conservative"), default="legacy")
     prep.add_argument("files", nargs="+", type=Path, help="UTF-8 text files in their verified reading order")
+    check = commands.add_parser("check", help="Check a working response without staging a batch")
     commit = commands.add_parser("commit", help="Check source coverage and stage a portable batch")
-    commit.add_argument("ledger", type=Path)
-    commit.add_argument("translation", type=Path)
+    for command in (check, commit):
+        command.add_argument("ledger", type=Path)
+        command.add_argument("translation", type=Path)
+        command.add_argument("--rows", action="store_true", help="Read one numbered translation per line")
     commit.add_argument("output", type=Path)
     args = parser.parse_args()
     try:
         ledger_path = args.ledger.resolve()
         if args.command == "prepare":
+            if args.compact_margins and not args.bundle:
+                parser.error("--compact-margins requires --bundle")
             if ledger_path in {file.resolve() for file in args.files}:
                 raise ValueError("The ledger path is also a source file")
             profile = read_json(args.editorial_profile) if args.editorial_profile else None
             ledger = prepare(args.files, root=ledger_path.parent, unit=args.unit,
                              first_block=args.first_block, last_block=args.last_block, screen_cache=args.screen_cache,
                              screen_policy=args.screen_policy)
-            view = preview(ledger, compact=args.compact, profile=profile)
+            view = preview(ledger, compact=args.compact or bool(args.bundle), profile=profile, rows=args.rows,
+                           context=read_json(args.context) if args.context else None)
+            if args.bundle:
+                from inspect_source import page_bundle
+
+                maps = dict.fromkeys(ledger_path.parent / p["source_ref"]["file"] for p in ledger["passages"]
+                                     if "passage" in p["source_ref"])
+                labels = {p["source_ref"]["passage"]: alias(i) for i, p in enumerate(ledger["passages"], 1)
+                          if "passage" in p["source_ref"]}
+                view = page_bundle(view, maps, args.bundle, labels=labels, compact_margins=args.compact_margins)
             save_once(ledger_path, ledger)
             sys.stdout.reconfigure(encoding="utf-8")
             print(view)
         else:
-            output = args.output.resolve()
-            if output in {ledger_path, args.translation.resolve()}:
-                raise ValueError("The batch output is also an input file")
             ledger = read_json(ledger_path)
-            names = {p["source_ref"]["file"] for p in ledger["passages"] if "source_ref" in p}
-            sources = {(ledger_path.parent / name).resolve() for name in names}
-            if output in sources:
-                raise ValueError("The batch output is also a source file")
-            batch = checked_batch(ledger, args.translation.read_text(encoding="utf-8-sig"), root=ledger_path.parent)
-            rebase_batch(batch, ledger_path.parent, output.parent)
-            save_once(output, batch)
+            batch = checked_batch(ledger, args.translation.read_text(encoding="utf-8-sig"), root=ledger_path.parent,
+                                  rows=args.rows)
+            if args.command == "commit":
+                output = args.output.resolve()
+                if output in {ledger_path, args.translation.resolve()}:
+                    raise ValueError("The batch output is also an input file")
+                names = {p["source_ref"]["file"] for p in ledger["passages"] if "source_ref" in p}
+                if output in {(ledger_path.parent / name).resolve() for name in names}:
+                    raise ValueError("The batch output is also a source file")
+                rebase_batch(batch, ledger_path.parent, output.parent)
+                save_once(output, batch)
             print(f'Validated coverage for {len(batch["coverage"]["locations"])} source passages.')
+            for warning in batch["review_warnings"]:
+                print(f'Check block {warning["block"]}, paragraph {warning["paragraph"]}: {warning["detail"]}')
     except (OSError, ValueError) as exc:
         parser.exit(1, f"Batch failed: {exc}\n")
 

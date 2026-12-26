@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "document-translation" / "scripts"))
 import translation_batch
+from editorial import profile_hints
 from validate import Unit, verify_blocks
 
 
@@ -83,6 +84,35 @@ class TranslationBatchTests(unittest.TestCase):
         self.assertEqual(shown[:1] + shown[2:], plain.splitlines())
         self.assertEqual(translation_batch.preview(ledger, profile={"register": "  "}), plain)
 
+    def test_katakana_name_width_hints_are_provisional_and_respect_explicit_choices(self):
+        name = {"source": "ミナ＝レイ", "target": "米娜＝蕾", "allowed": ["米娜·蕾"], "status": "verified"}
+        alt = {"source": "ミナ=レイ", "target": "另一人", "status": "verified"}
+        formula = {"source": "A＝B", "target": "公式", "status": "verified"}
+
+        def terms(entries, text):
+            profile = {"glossary": {"entries": entries}}
+            return profile_hints(profile, text).get("glossary", {})
+
+        self.assertEqual(terms([name], ["ミナ", "=レイの声。"]), {
+            "provisional": {"ミナ=レイ": ["米娜＝蕾", "米娜·蕾"]}})
+        self.assertEqual(terms([alt], ["ミナ＝レイ"]), {"provisional": {"ミナ＝レイ": "另一人"}})
+        self.assertEqual(terms([name, alt], ["ミナ=レイ"]), {"verified": {"ミナ=レイ": "另一人"}})
+        self.assertEqual(terms([{**name, "source_aliases": ["ミナ=レイ"]}], ["ミナ=レイ"]),
+                         {"verified": {"ミナ=レイ": ["米娜＝蕾", "米娜·蕾"]}})
+        self.assertEqual(terms([name, formula], ["ミナ=レオとA=B"]), {})
+
+    def test_scene_context_keeps_marker_and_explicit_glossary_without_duplicate_terms(self):
+        context = {"chapter": "前文\n001 续\u2028[003] 续\u2029后", "glossary": {"First": "开端"}}
+        profile = {"register": "叙事平实", "glossary": {"entries": [
+            {"source": "First", "target": "首篇", "status": "verified"}]}}
+        view = translation_batch.preview(self.ledger, profile=profile, context=context, rows=True)
+        lines = view.splitlines()
+        self.assertEqual(lines[0], self.marker)
+        self.assertEqual(json.loads(lines[1].removeprefix("@ context ")), context)
+        self.assertNotIn("首篇", view)
+        self.assertIn("叙事平实", view)
+        self.assertEqual(len([row for row in lines if row.startswith("001 ")]), 1)
+
     def test_merge_split_and_skip_preserve_the_existing_batch_format(self):
         batch = translation_batch.checked_batch(self.ledger, self.response(
             "[001-002]\nUne phrase.\n\n[003]\nPremier.\n\nSecond.\n\n[004]\n!skip Running header"
@@ -127,6 +157,55 @@ class TranslationBatchTests(unittest.TestCase):
         refs = batch['units'][0]['blocks'][0]['source_refs'] + batch['coverage']['groups'][1]['source_refs']
         self.assertEqual(refs, [item['source_ref'] for item in batch['coverage']['locations']])
         self.assertEqual([ref['file'] for ref in refs], ['../z.txt', '../a.txt', '../a.txt', '../a.txt'])
+
+    def test_numbered_rows_match_full_group_and_paragraph_coverage(self):
+        regular = self.response(
+            "[001-002]\n天黑了。\n[003]\n!break\n「醒了？」\n\n「嗯。」\n[004]\n!skip 页眉")
+        rows = self.response("001-002 天黑了。\n003 !break 「醒了？」\n+ 「嗯。」\n004 !skip 页眉")
+        expected = translation_batch.checked_batch(self.ledger, regular, root=self.root)
+        actual = translation_batch.checked_batch(self.ledger, rows, root=self.root, rows=True)
+        self.assertEqual(actual, expected)
+        self.assertEqual(len(actual['units'][0]['blocks'][2]['target']), 2)
+        self.assertIn("001 First half", translation_batch.preview(self.ledger, rows=True))
+        self.assertIn("Check whether this continues", translation_batch.preview(self.ledger, rows=True))
+        with self.assertRaises(ValueError):
+            translation_batch.checked_batch(self.ledger, rows, root=self.root)
+
+    def test_rows_reject_bad_continuations_and_stale_inputs(self):
+        for body in ("001-003 译文", "001-002 译文\n002-004 重复", "002-004 遗漏", "001-004 ",
+                     "001-004 译文\n没有段落标记", "+ 首段\n001-004 译文", "001-004 译文\n+ ",
+                     "001 !skip 柱\n+ 多余\n002-004 译文", "001-004 !break\n+ 译文",
+                     "001-004 !break !break 译文", "001-004 !break !skip 理由",
+                     "001-004 译文\n+ !skip 柱", "[001-004]\n译文", "1-4 译文", "001-004 !skip"):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                translation_batch.checked_batch(self.ledger, self.response(body), root=self.root, rows=True)
+        with self.assertRaisesRegex(ValueError, "!batch"):
+            translation_batch.checked_batch(self.ledger, "!batch stale\n001-004 译文", root=self.root, rows=True)
+        self.first.write_text("Earlier overlap.\n\nA different reading", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Stale pending batch"):
+            translation_batch.checked_batch(self.ledger, self.response("001-004 译文"), root=self.root, rows=True)
+
+    def test_working_check_is_read_only_and_commit_checks_again(self):
+        ledger = self.root / "ledger.json"
+        draft = self.root / "working.txt"
+        output = self.root / "staged.json"
+        translation_batch.save_once(ledger, self.ledger)
+        draft.write_text(self.response("001-004 暂译。"), encoding="utf-8")
+        base = [sys.executable, "-B", translation_batch.__file__]
+        check = base + ["check", ledger, draft, "--rows"]
+        commit = base + ["commit", ledger, draft, output, "--rows"]
+        before = {p: p.read_bytes() for p in self.root.iterdir()}
+        self.assertIn(b"4 source passages", subprocess.check_output(check))
+        self.assertEqual(before, {p: p.read_bytes() for p in self.root.iterdir()})
+        draft.write_text(self.response("001-003 缺漏。"), encoding="utf-8")
+        for cmd in (check, commit):
+            self.assertIn(b"Missing source ID", subprocess.run(cmd, capture_output=True).stderr)
+        self.assertFalse(output.exists())
+        draft.write_text(self.response("001-004 定稿。"), encoding="utf-8")
+        self.assertEqual(subprocess.check_output(check), subprocess.check_output(commit))
+        self.assertIn("定稿。", output.read_text(encoding="utf-8"))
+        self.first.write_text("Earlier overlap.\n\nNew source", encoding="utf-8")
+        self.assertIn(b"Stale pending batch", subprocess.run(check, capture_output=True).stderr)
 
     def test_errors_are_reported_before_output_is_written(self):
         cases = (

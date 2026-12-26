@@ -18,6 +18,27 @@ For an image-backed batch, assemble consecutive original-resolution logical page
 
 Start around four to five pages for chapters of any length. Shorten the batch for dense artwork, small print, complex layout or limited context. Extend to a natural stopping point when practical. Read the images and passages together while drafting, and save consequential OCR repairs, verified source supplements and artwork decisions as you go. Reading can begin from the maps even if unresolved structural issues prevent ledger preparation. Hold the affected material until the source content and order can be established.
 
+### Bundle a scene
+
+For reviewed source maps, use the following from the project directory. Supply the maps in reading order. `context.json` is optional, for example a short chapter anchor or preceding exchange. A manual `glossary` there takes precedence over automatic term selection.
+
+```text
+python -B <skill-dir>/scripts/translation_batch.py prepare ch01b01.json --unit ch01b01 --rows --editorial-profile editorial.json --context context.json --bundle pages --compact-margins ocr/source/p00014.json ocr/source/p00015.json
+python -B <skill-dir>/scripts/translation_batch.py commit ch01b01.json ch01b01.txt drafts/ch01b01.json --rows
+```
+
+Both translation and [review](fidelity-review.md#review-a-source-linked-draft-batch) `prepare --bundle pages` return UTF-8 JSON. Parse it inside the tool that opens images. In one request show `guide` once per role, `text` for this scene and every image at its native resolution in `images` order. The paths are absolute. When handing off work, save the JSON locally and supply only the relevant bundle, working directory and script path. Keep the packet files, complete pages and hashes on disk. If a tool truncates the response, split the display at page boundaries and check the join.
+
+For ordinary vertical prose `--compact-margins` shortens repeated white side margins in display copies only. It keeps the outer four pixels on each side, all distinct columns and all interior spacing. `margins` lists the original page and omitted counts by page ID. Use the full pages for art, spatially meaningful margins, geometry, disputed readings and evidence. Omit the flag for the complete display. Bundles require Pillow.
+
+Check any wide column gap flagged in the bundle against the image. The drafting view gives the next numbered alias and the review view gives the passage ID. Look for missing print or art before marking a scene break. If the batch starts at a gap, check whether the preceding batch already covered a divider. The hint uses regular spacing within one page and can miss breaks at page turns.
+
+Write and check the scene together when possible. With `--rows` the response starts with the exact `!batch` line and uses `001 译文`, `002-003 合译`, `+ 另起一段`, `004 !break 下一场` or `005 !skip 重复页眉`. See the [drafting guide](draft-scene.md). Use the same flag on commit. Fix a failed row in the saved response and retry. The two formats produce the same checked blocks.
+
+While editing, `translation_batch.py check LEDGER RESPONSE --rows` checks coverage and source revisions without writing a batch. A finished response can go straight to `commit`, which repeats those checks and stages a draft. Use a new output path for changed drafts. Reopen the staged file and validate the candidate manifest before atomic publication.
+
+### Bracketed text and manual preparation
+
 Prepare the acceptance ledger after applying source decisions. Supply current source maps or accessible UTF-8 source files in verified reading order. Resolve source-map paths from an OCR report relative to that report. The helper also recognizes a normalized TXT projection's adjacent source-map JSON. Ordinary `prepare` checks the selected source references and their review status. Screen warnings guide inspection during translation.
 
 ```text
@@ -28,6 +49,8 @@ python -B <skill-dir>/scripts/translation_batch.py commit <ledger.json> <transla
 `--compact` prints each filename and starting block once, retaining every alias, passage and boundary warning. Keep the full ledger on disk. Use `--first-block` and `--last-block` to bound the first and last files. Resolve positions after corrections. Check the draft against current ranges, text, revisions and order. Revisit changes in meaning or context before copying the exact `!batch` line.
 
 The optional `--editorial-profile` adds context lines for the project's `register` and matching glossary terms. It checks the selected text across column and page breaks, includes aliases and groups preferred spellings and alternatives by verification status. Supply any additional context for an implicit name or a reading lost in OCR. Keep the `@` lines out of the translation. They leave the ledger and `!batch` line unchanged.
+
+Between katakana characters OCR may alternate `＝` and `=`. When the glossary contains only the other width, the draft and review views suggest the full name as provisional. Explicit spellings and aliases take precedence. Add verified variants to `source_aliases` to enforce them during validation.
 
 Stable page/line IDs identify evidence. Aliases belong to this ledger. List aliases in order on their own lines. Use a range for a merge, blank lines between target paragraphs and `!skip <reason>` for a verified artifact such as a running header.
 
@@ -161,16 +184,7 @@ Prepare each batch from the in-scope files. A bound inventory counts every parag
 
 ## Review language and layout
 
-In vertical Japanese follow each column down, then left in verified page order. Check ruby for names, voice and double meanings. Read across column and page breaks to the end of the action or exchange. Merge adjacent aliases as needed. Preserve paragraph beats and speaker turns.
-
-**轻小说译笔。** 先看读者选定的译例，再参考同系列、同一叙述视角的相近场景。分别把握旁白和人物的口吻。
-
-- 第三人称旁白用自然、平实的现代书面语。顺着人物的视线写清眼前的变化，留住身影、神情、姿势等有用的细节。写动作时交代清楚谁要做什么、受到什么阻碍。譬如「彼女の手はドアノブに触れる寸前で止まった」可译为「她的手在即将触及门把时停了下来。」停在何处，正是这一句的分量所在。
-- 动作接连发生时，先在心里走一遍。谁还握着什么？哪两件事同时发生？若同一件东西分成几股，前后的动词和量词要让人看得出它们原是一体。突变时让动作尽早落在句中，临敌时的一声警告也要来得及喊出口。
-- 对白接着上一句写。想想这个人此刻在对谁说话，以称呼、措辞和停顿传达亲疏与言外之意。亲近的人谈正事也有自己的口气。第一人称的自嘲、人物心声和贴近人物的叙述，随原文保留口语色彩。
-- 中文读来拗口时，先理顺主语、修饰关系和分句。舒缓处容得下长句，突变处不妨短促。别为求顺口把旁白改成闲谈，也别为求文雅堆叠四字词、添上比喻或把对白写成说明文。
-
-Preserve meaning, chronology, viewpoint, register and reveal timing in the requested Chinese convention. For documents follow the source's function and structure. Check accessible text against the Japanese. For screenshots publish the [source-first fidelity review](fidelity-review.md) before delivery. Verify joins, locators and artwork anchors. Report scope, unresolved issues and delivery status.
+Use the [scene drafting guide](draft-scene.md) for column joins, speaker turns, light novel prose and the response formats. The page bundle includes this guide. Check accessible text against the Japanese. For screenshots publish the [source-first fidelity review](fidelity-review.md) before delivery. Verify joins, locators and artwork anchors. Report scope, unresolved issues and delivery status.
 
 ## Glossary and punctuation checks
 

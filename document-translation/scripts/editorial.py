@@ -6,6 +6,9 @@ import re
 from source_files import digest
 
 
+NAME_SEPARATOR = re.compile(r"(?<=[ァ-ヺー])[=＝](?=[ァ-ヺー])")
+
+
 def register_note(profile):
     note = profile.get("register", "")
     if not isinstance(note, str):
@@ -23,25 +26,40 @@ def profile_hints(profile, passages, *, include_glossary=True):
         entries, matcher = glossary_matcher(profile["glossary"])
         if matcher:
             terms = {}
-            for match in matcher.finditer("".join(passages)):
+            source = "".join(passages)
+            for match in matcher.finditer(source):
                 form = match.group()
                 _, target, accepted, _, verified, _ = entries[form]
                 status = "verified" if verified else "provisional"
                 terms.setdefault(status, {})[form] = target if len(accepted) == 1 else accepted
+            # OCR can alternate widths within katakana names. Offer the spelling as a hint
+            # without changing source text, explicit aliases or blocking glossary checks.
+            alternate = NAME_SEPARATOR.sub(lambda m: "＝" if m[0] == "=" else "=", source)
+            if alternate != source:
+                for match in matcher.finditer(alternate):
+                    original = source[match.start():match.end()]
+                    if original in entries or not NAME_SEPARATOR.search(original):
+                        continue
+                    _, target, accepted, _, _, _ = entries[match.group()]
+                    terms.setdefault("provisional", {})[original] = target if len(accepted) == 1 else accepted
             if terms:
                 hints["glossary"] = terms
     return hints
+
+
+def inline_json(value):
+    """Keep project context on a single physical line, including Unicode line breaks."""
+    quoted = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    for char in "\x85\u2028\u2029":
+        quoted = quoted.replace(char, f"\\u{ord(char):04x}")
+    return quoted
 
 
 def hint_lines(hints):
     """Keep examples and terms separate from the numbered source and draft."""
     for key in ("register", "glossary"):
         if hints.get(key):
-            quoted = json.dumps(hints[key], ensure_ascii=False, separators=(",", ":"))
-            # JSON escapes CR and LF, but splitlines also recognizes these breaks.
-            for char in "\x85\u2028\u2029":
-                quoted = quoted.replace(char, f"\\u{ord(char):04x}")
-            yield f"{key} {quoted}"
+            yield f"{key} {inline_json(hints[key])}"
 
 
 def words(values, name):

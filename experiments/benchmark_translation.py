@@ -47,7 +47,22 @@ def timings(manifest, baseline, runs):
     return {key: {'seconds': values, 'median': median(values)} for key, values in samples.items()}
 
 
-def views(manifest, ledgers, size):
+def measure_page(root, page, counts):
+    """Count native and display pixels. This never writes to the project."""
+    from PIL import Image, ImageOps
+    from inspect_source import margin_columns
+    from validate import project_path
+
+    with Image.open(project_path(root, page['image'])) as capture:
+        logical = ImageOps.exif_transpose(capture).convert('RGB').crop(page['crop_box'])
+    left, right = margin_columns(logical)
+    counts['logical_pages'] += 1
+    counts['shortened_pages'] += int(bool(left or right))
+    counts['original_pixels'] += logical.width * logical.height
+    counts['display_pixels'] += (logical.width - left - right) * logical.height
+
+
+def views(manifest, ledgers, size, *, margins=False):
     sys.path.insert(0, str(SCRIPTS))
     import fidelity_review
     import translation_batch
@@ -61,6 +76,7 @@ def views(manifest, ledgers, size):
         counts['ledgers'] += 1
         counts['numbered'] += size(translation_batch.preview(data))
         counts['numbered_compact'] += size(translation_batch.preview(data, compact=True))
+        counts['numbered_rows'] += size(translation_batch.preview(data, rows=True))
     project = read_json(manifest)
     profile = None
     if 'editorial_profile' in project:
@@ -73,6 +89,11 @@ def views(manifest, ledgers, size):
             counts[side + '_json'] += size(json.dumps(data, ensure_ascii=False, separators=(',', ':')))
             counts[side + '_view'] += size(fidelity_review.preview(directory, draft=side == 'draft'))
             counts[side + '_compact'] += size(fidelity_review.preview(directory, draft=side == 'draft', compact=True))
+            if side == 'draft':
+                counts['draft_paired'] += size(fidelity_review.preview(directory, draft=True, compact=True, paired=True))
+            if side == 'source' and margins:
+                for page in data['pages']:
+                    measure_page(manifest.parent, page, counts)
             if side == 'source' and profile:
                 # Compare the same compact spelling format with and without per-batch selection.
                 passages = (r['text'] for key in data['group_order'] if key not in data['skip_reasons']
@@ -99,6 +120,7 @@ def main():
     parser.add_argument('--runs', type=int, default=3)
     parser.add_argument('--ledgers', type=Path, nargs='+', default=[])
     parser.add_argument('--tokens', action='store_true', help='Use tiktoken o200k_base instead of character counts')
+    parser.add_argument('--margins', action='store_true', help='Measure page display pixels with Pillow')
     parser.add_argument('--validate-once', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     manifest = args.manifest.resolve()
@@ -117,7 +139,7 @@ def main():
         size = len
     print(json.dumps({'validation': timings(manifest, args.baseline, args.runs),
                       'text_unit': 'o200k_base' if args.tokens else 'characters',
-                      'views': views(manifest, args.ledgers, size)}, indent=2))
+                      'views': views(manifest, args.ledgers, size, margins=args.margins)}, indent=2))
 
 
 if __name__ == '__main__':

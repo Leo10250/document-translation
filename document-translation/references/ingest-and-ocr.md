@@ -98,11 +98,13 @@ The screen cache stores derived signals and split readings keyed to source ident
 ```text
 python -B <skill-dir>/scripts/inspect_source.py show <source-map.json> --id p00012-l0002
 python -B <skill-dir>/scripts/inspect_source.py show <source-map.json> --text "suspected OCR substring" --context 1
-python -B <skill-dir>/scripts/inspect_source.py show <ledger.json> --block 002
+python -B <skill-dir>/scripts/inspect_source.py show <ledger.json> --block 002 --zoom 3
 python -B <skill-dir>/scripts/inspect_source.py show <source-map.json> --full-page
 ```
 
-Open the returned images. `show --full-page` returns an original-resolution logical page and evidence sidecar. Read the ordered passage text from the map. Reuse viewed full-page evidence when it supports the decision. Zoom with `--id` if a column or ruby is unclear, and use `--context 1` for uncertain joins. `--id` accepts several lines/passages on one page, and substring lookup can span physical lines. Use `--full-image` when the original spread is needed.
+Open the returned images. `show --full-page` returns an original-resolution logical page and evidence sidecar. Read the ordered passage text from the map. Reuse viewed full-page evidence when it supports the decision. Use `--context 1` for uncertain joins. `--id` accepts several lines/passages on one page, and substring lookup can span physical lines. Use `--full-image` when the original spread is needed.
+
+For small kana, ruby or diacritics, add `--zoom 2`, `--zoom 3` or `--zoom 4` to a targeted `--block`, `--id` or `--text` selection. Open the returned `zoom` file to see enlarged pixels. Cite the native `image` for corrections. The display copy carries no evidence coordinates.
 
 After actually viewing the evidence:
 

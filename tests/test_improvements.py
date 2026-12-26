@@ -19,7 +19,7 @@ import review_tasks
 import running_titles
 import source_screen
 import translation_batch
-from source_files import Page, file_digest, page_image, read_json, save_json
+from source_files import Page, file_digest, page_image, pixel_digest, read_json, save_json
 from source_text import parse_source, raw_outputs, save_source, source_document
 from ndl_fixtures import native
 
@@ -40,6 +40,50 @@ class ImprovementTests(unittest.TestCase):
         self.assertEqual(recognition_candidate.split_row(image), 49)
         image.putpixel((9, 42), 180)
         self.assertEqual(recognition_candidate.split_row(image), 42)
+
+    def test_margin_display_reconstructs_every_pixel_and_preserves_interior_space(self):
+        page = Image.new("RGB", (600, 340), "white")
+        page.paste("black", (0, 0, 2, 340))
+        page.paste("gray", (0, 0, 600, 1))
+        page.paste("black", (450, 25, 467, 300))
+        page.paste("black", (210, 30, 222, 250))
+        page.putpixel((103, 298), (255, 254, 255))
+        path = self.root / "page.png"
+        page.save(path)
+        original = path.read_bytes()
+        record = {"image": str(path), "page_id": "p1", "pixel_digest": pixel_digest(page)}
+        view, meta = inspect_source.margin_view(record)
+        self.assertEqual(meta, {"original": str(path), "left": 67, "right": 97})
+        with Image.open(view) as shown:
+            self.assertEqual(shown.size, (436, 340))
+            restored = Image.new("RGB", page.size)
+            restored.paste(shown.crop((0, 0, 4, 340)))
+            restored.paste(shown.crop((4, 0, 5, 340)).resize((67, 340)), (4, 0))
+            restored.paste(shown.crop((4, 0, 432, 340)), (71, 0))
+            restored.paste(shown.crop((431, 0, 432, 340)).resize((97, 340)), (499, 0))
+            restored.paste(shown.crop((432, 0, 436, 340)), (596, 0))
+            self.assertEqual(restored.tobytes(), page.tobytes())
+        Path(view).write_bytes(b"stale derivative")
+        self.assertEqual(inspect_source.margin_view(record), (view, meta))
+        with Image.open(view) as shown:
+            self.assertEqual(shown.size, (436, 340))
+        self.assertEqual(path.read_bytes(), original)
+        page.putpixel((400, 9), (255, 0, 0))
+        page.save(path)
+        with self.assertRaisesRegex(ValueError, "pixels changed"):
+            inspect_source.margin_view(record)
+
+    def test_margin_display_does_not_trim_art_or_assume_white_borders(self):
+        for size in ((1200, 700), (12, 8)):
+            page = Image.new("RGB", size, "white")
+            self.assertEqual(inspect_source.margin_columns(page), (0, 0))
+        page = Image.new("RGB", (600, 340), "gray")
+        page.paste("white", (100, 10, 505, 303))
+        self.assertEqual(inspect_source.margin_columns(page), (0, 0))
+        page = Image.new("RGB", (600, 340), "white")
+        page.putpixel((24, 50), (254, 255, 255))
+        page.putpixel((559, 0), (254, 255, 255))
+        self.assertEqual(inspect_source.margin_columns(page), (0, 0))
 
     def test_horizontal_retry_keeps_coordinates_and_never_writes_the_source(self):
         image = self.root / 'page.png'

@@ -117,6 +117,75 @@ class FidelityReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Set fidelity_review_required"):
             review.status(self.output, 'chapter')
 
+    def test_proof_checks_edits_without_persisting_or_mutating_anything(self):
+        original = read_json(self.batch_paths[0])
+        blocks = original['units'][0]['blocks']
+        blocks.insert(1, {'break': True})
+        blocks[2]['target'].append("无人应答。")
+        save_json(self.batch_paths[0], original)
+        path, packet, decision = self.prepare()
+        decision["edits"] = [
+            {"block": "u1:1", "before": "断成了两截", "after": "裂开了", "reason": "No count"},
+            {"block": "u1:3", "paragraph": 2, "before": "无人应答。", "after": "", "reason": "Addition"}]
+        choice = path / "decision.json"
+        save_json(choice, decision)
+        command = [sys.executable, "-B", review.__file__, "stage", self.manifest, path, choice, "--proof"]
+        before = {p: file_digest(p) for p in self.root.rglob("*") if p.is_file()}
+        text = subprocess.check_output(command, encoding="utf-8")
+        self.assertEqual(text, "柱子裂开了。\n\n风声静谧。\n")
+        paired = subprocess.check_output(command + ["--paired"], encoding="utf-8")
+        self.assertEqual(paired, text + '\n[u1:1] 柱が割れていた。\n¶1 "断成了两截" → "裂开了"\n'
+                          '[u1:3] 風は静かだった。\n¶2 "无人应答。" → ""\n')
+        self.assertNotEqual(subprocess.run(command[:-1] + ["--paired"], capture_output=True).returncode, 0)
+        self.assertNotEqual(subprocess.run(command + ["--publish", self.output], capture_output=True).returncode, 0)
+        for bad in (dict(checked=["u1:1"]), dict(screenshots=[]), dict(unresolved=["missing"]),
+                    dict(packet="stale"), dict(edits=[{**decision["edits"][0], "before": "absent"}])):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                review.stage(self.manifest, path, {**decision, **bad}, proof=True)
+        self.assertEqual({p: file_digest(p) for p in self.root.rglob("*") if p.is_file()}, before)
+        receipt = review.stage(self.manifest, path, decision)
+        self.assertEqual(receipt['checked'], packet['group_order'])
+        self.assertEqual(review.proof_text(read_json(self.root / receipt['result'])), text.rstrip())
+
+    def test_paired_proof_limits_comparison_to_changed_groups_in_current_order(self):
+        self.correct_source()
+        path, _, decision = self.prepare()
+        proof = review.stage(self.manifest, path, decision, proof=True)
+        self.assertEqual(review.stage(self.manifest, path, decision, paired=True, proof=True), proof)
+        decision["edits"] = [
+            {"block": "u1:1", "before": "断成了两截", "after": "从中间裂开了", "reason": "Recovered phrase"},
+            {"block": "u1:1", "before": "柱子", "after": "石柱", "reason": "Context"}]
+        text = review.stage(self.manifest, path, decision, paired=True, proof=True)
+        self.assertEqual(text.count("柱が中央から割れていた。"), 1)
+        self.assertNotIn("風は静かだった。", text)
+        self.assertIn("石柱从中间裂开了。\n风声静谧。", text)
+        self.assertEqual(text.count(" → "), 2)
+        decision["edits"].append({"block": "u1:2", "before": "风声", "after": "风", "reason": "Context"})
+        decision["edits"].reverse()
+        text = review.stage(self.manifest, path, decision, paired=True, proof=True)
+        self.assertLess(text.index("[u1:1]"), text.index("[u1:2]"))
+        self.assertFalse((path / "review.json").exists())
+
+    def test_stage_and_publish_cli_preserves_checks_retry_and_resume(self):
+        path, packet, decision = self.prepare()
+        choice = path / "decision.json"
+        command = [sys.executable, "-B", review.__file__, "stage", self.manifest, path, choice,
+                   "--publish", self.output]
+        save_json(choice, {**decision, "checked": ["u1:1"]})
+        self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+        self.assertFalse(self.output.exists())
+        self.assertFalse((path / "review.json").exists())
+        decision.update(checked=["u1:1-2"], edits=[{"block": "u1:1", "before": "断成了两截",
+                                                   "after": "裂开了", "reason": "No count given"}])
+        save_json(choice, decision)
+        result = json.loads(subprocess.check_output(command))
+        self.assertEqual(result["edits"], 1)
+        self.assertEqual(result["resume"]["next_batch"], "b2")
+        self.assertEqual(read_json(path / "review.json")["checked"], packet["group_order"])
+        self.assertEqual(read_json(self.output)["batches"][0]["path"], result["staged"])
+        self.assertEqual(json.loads(subprocess.check_output(command)), result)
+        self.assertNotEqual(read_json(self.manifest)["batches"][0]["path"], result["staged"])
+
     def test_publish_rejects_new_editorial_blocker(self):
         path, _, decision = self.prepare()
         decision["edits"] = [{"block": "u1:1", "paragraph": 1, "before": "柱子",
@@ -228,6 +297,12 @@ class FidelityReviewTests(unittest.TestCase):
         self.assertIn('[1] l0002 風は静かだった。', compact)
         shorter = subprocess.check_output(command + ['--compact', '--draft'], encoding='utf-8')
         self.assertIn('@ groups u1:\n[1 ¶1] 风声。\n[1 ¶2] 静了。', shorter)
+        paired = subprocess.check_output(command + ['--compact', '--draft', '--paired'], encoding='utf-8')
+        self.assertIn('原 風は静かだった。\n[1 ¶1] 风声。\n[1 ¶2] 静了。', paired)
+        self.assertEqual(paired.replace('原 風は静かだった。\n', ''), shorter)
+        invalid = subprocess.run(command + ['--paired'], capture_output=True)
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertFalse(invalid.stdout)
         packet = read_json(path / 'source.json')
         decision = dict(packet=packet['id'], checked=packet['group_order'], screenshots=[self.maps[0].stem],
                         unresolved=[], edits=[dict(block='u1:1', before='静了', after='很静', reason='State')])
@@ -256,9 +331,36 @@ class FidelityReviewTests(unittest.TestCase):
         change['passages'] = ['l0001']
         with self.assertRaisesRegex(ValueError, 'cite the affected source passages'):
             review.stage(self.manifest, path, decision)
+        self.assertIn('[2 ×2] 乙', review.preview(path, draft=True, compact=True))
+        self.assertIn('原 風は静かだった。柱が割れていた。\n[2 ×2] 乙',
+                      review.preview(path, draft=True, compact=True, paired=True))
+        self.assertIn('[u1:2] 乙', review.preview(path, draft=True))
+        for invalid in ([], [0], [-1], [3], [True], [1.0], [2, 2], [1, 'p00002-l0001'], [[]]):
+            change['passages'] = invalid
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'cite the affected'):
+                review.stage(self.manifest, path, decision)
+        self.assertFalse((path / 'review.json').exists())
+        change['passages'] = [2]
+        by_position = review.stage(self.manifest, path, decision)
+        self.assertEqual(change['passages'], [2])
+        self.assertEqual(by_position['edits'][0]['passages'], ['p00002-l0001'])
         change['passages'] = ['p00002-l0001']
         receipt = review.stage(self.manifest, path, decision)
+        self.assertEqual(receipt, by_position)
         self.assertEqual(receipt['edits'][0]['source_refs'], [packet['sources']['u1:2'][1]['ref']])
+
+    def test_paired_view_follows_current_source_and_preserves_breaks(self):
+        original = read_json(self.batch_paths[0])
+        original['units'][0]['blocks'].insert(1, {'break': True})
+        save_json(self.batch_paths[0], original)
+        self.correct_source()
+        path, _, _ = self.prepare()
+        paired = review.preview(path, draft=True, paired=True)
+        self.assertIn('原 柱が中央から割れていた。\n[u1:1] 柱子断成了两截。', paired)
+        self.assertIn('!break\n原 風は静かだった。\n[u1:3] 风声静谧。', paired)
+        self.assertNotIn('柱が割れていた。', paired)
+        self.assertNotIn('断成了两截', review.preview(path))
+        self.assertEqual(read_json(self.batch_paths[0]), original)
 
     def test_compact_preview_keeps_distinct_units_in_full(self):
         batch = read_json(self.batch_paths[0])
@@ -353,7 +455,12 @@ class FidelityReviewTests(unittest.TestCase):
         self.assertEqual(read_json(path / 'draft.json')['glossary'], {'provisional': {'柱': '立柱'}})
         self.assertEqual(review.preview(path, draft=True).count('立柱'), 1)
         manual = self.root / 'manual'
-        review.prepare(self.manifest, 'b1', manual, context={'glossary': {'柱': '廊柱'}})
+        context = {'glossary': {'柱': '廊柱'}, 'chapter': '引文\u2028[3] 续\u2029后'}
+        review.prepare(self.manifest, 'b1', manual, context=context)
+        for compact in (True, False):
+            view = review.preview(manual, compact=compact)
+            line = next(line for line in view.splitlines() if line.startswith('context '))
+            self.assertEqual(json.loads(line.removeprefix('context ')), context)
         self.assertIn('廊柱', review.preview(manual))
         self.assertNotIn('glossary', read_json(manual / 'draft.json'))
         self.assertIn('旁白平实', review.preview(manual, draft=True))
@@ -395,7 +502,9 @@ class FidelityReviewTests(unittest.TestCase):
         self.assertEqual(data['views']['packets'], 2)
         self.assertEqual(data['views']['ledgers'], 1)
         self.assertLess(data['views']['source_view'], data['views']['source_json'])
+        self.assertGreater(data['views']['draft_paired'], data['views']['draft_compact'])
         self.assertLess(data['views']['numbered_compact'], data['views']['numbered'])
+        self.assertLess(data['views']['numbered_rows'], data['views']['numbered_compact'])
         for key in ('current', 'baseline'):
             self.assertEqual(len(data['validation'][key]['seconds']), 2)
 
